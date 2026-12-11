@@ -16,9 +16,9 @@ pub(crate) fn reserves_preview_space(kind: i32, ext: &str) -> bool {
 
 /// Builds a `slint::Image` from a decoded thumbnail (RGBA8).
 pub(crate) fn image_from_thumb(t: &Thumbnail) -> Image {
-    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(t.width, t.height);
-    buf.make_mut_bytes().copy_from_slice(&t.rgba);
-    Image::from_rgba8(buf)
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &t.rgba, t.width, t.height,
+    ))
 }
 
 /// Candidates include image formats that an optional native provider may handle.
