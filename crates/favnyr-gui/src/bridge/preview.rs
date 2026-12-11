@@ -611,10 +611,10 @@ pub(super) fn install(window: &MainWindow, state: &AppState) {
     let st = state.clone();
     let weak = window.as_weak();
     window.on_preview_render_pdf_detail(move |panel, file, page, region| {
-        if let (Some(w), Some(job)) = (weak.upgrade(), preview_of(&st, panel as usize)) {
-            if pdf_detail::request(&w, &st.preview, &job, file, page, region) {
-                publish_view(&w, &st, job.tab);
-            }
+        if let (Some(w), Some(job)) = (weak.upgrade(), preview_of(&st, panel as usize))
+            && pdf_detail::request(&w, &st.preview, &job, file, page, region)
+        {
+            publish_view(&w, &st, job.tab);
         }
     });
 
