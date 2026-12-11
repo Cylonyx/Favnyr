@@ -89,6 +89,23 @@ fn open(
         }
     });
     let weak = Rc::downgrade(preview);
+    let owner_weak = owner.as_weak();
+    window.on_render_pdf_detail(move |file, page, region| {
+        let (Some(owner), Some(preview)) = (owner_weak.upgrade(), weak.upgrade()) else {
+            return;
+        };
+        let job = preview
+            .floating
+            .borrow()
+            .as_ref()
+            .map(|floating| floating.job.clone());
+        if let Some(job) = job
+            && pdf_detail::request(&owner, &preview, &job, file, page, region)
+        {
+            publish(&preview);
+        }
+    });
+    let weak = Rc::downgrade(preview);
     window.on_find(move |query, from, forward| {
         let Some(preview) = weak.upgrade() else {
             return PreviewMatch::default();
@@ -117,11 +134,9 @@ fn open(
         file,
         page,
         serial: 0,
+        refresh: false,
     };
-    window.set_preview(PreviewView {
-        title: file_title(&job.file).into(),
-        ..Default::default()
-    });
+    window.set_preview(opening_view(preview, &job.file, job.page));
     window.show()?;
     *preview.floating.borrow_mut() = Some(Floating {
         window,
@@ -314,11 +329,10 @@ mod tests {
             let latest = preview.queued.borrow_mut().remove(&id).unwrap();
             assert_eq!(latest.file, file);
 
-            preview
-                .deliveries
-                .lock()
-                .unwrap()
-                .extend([read(latest, 1024), read(old, 1024)]);
+            preview.deliveries.lock().unwrap().extend([
+                read(latest, 1024, &preview.pdf_cache, |_| {}),
+                read(old, 1024, &preview.pdf_cache, |_| {}),
+            ]);
             apply_deliveries(&owner, &state);
             let window = preview
                 .floating

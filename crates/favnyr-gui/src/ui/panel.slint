@@ -2,7 +2,7 @@ import { PanScroll } from "pan_scroll.slint";
 import { FileColumns } from "file_columns.slint";
 // A complete view panel and the splitter that separates two panels.
 
-import { FileDropArea, ItemGrid, ItemNameTip, ItemRect, PanelView, PreviewMatch, PreviewView, TabBarState, TabDropGap } from "types.slint";
+import { FileDropArea, ItemGrid, ItemNameTip, ItemRect, PanelView, PdfRegion, PreviewMatch, PreviewView, TabBarState, TabDropGap } from "types.slint";
 import { PreviewPane } from "preview.slint";
 import { Strings } from "strings.slint";
 import { Dismiss, Note, Tip, WindowFocus } from "globals.slint";
@@ -114,6 +114,7 @@ export component PanelComponent inherits Rectangle {
     callback preview-open();
     callback preview-show-in-folder();
     callback preview-turn(int);
+    callback preview-render-pdf-detail(int, int, PdfRegion);
     callback preview-step(int);
     callback preview-detach();
     callback toggle-sticky-preview();
@@ -2871,6 +2872,7 @@ export component PanelComponent inherits Rectangle {
                 show-in-folder => { root.preview-show-in-folder(); }
                 take-focus => { root.click-off-tabs(); }
                 turn-page(delta) => { root.preview-turn(delta); }
+                render-pdf-detail(file, page, region) => { root.preview-render-pdf-detail(file, page, region); }
                 step-file(delta) => { root.preview-step(delta); }
                 detach => { root.preview-detach(); }
                 active: root.active;

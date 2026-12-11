@@ -12,8 +12,9 @@
 
 use std::path::Path;
 
-use favnyr_core::thumbnail::{Thumbnail, from_encoded};
+use favnyr_core::thumbnail::{PdfRegion, Thumbnail, from_encoded};
 use windows::Data::Pdf::{PdfDocument, PdfPage, PdfPageRenderOptions};
+use windows::Foundation::Rect;
 use windows::Graphics::Imaging::{
     BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapPixelFormat, BitmapTransform,
     ColorManagementMode, ExifOrientationMode,
@@ -80,6 +81,38 @@ pub fn pdf_thumbnail(path: &Path, max_px: u32) -> Option<Thumbnail> {
 /// with the document's page count.
 /// `None` for a page past the end, as for any other failure.
 pub fn pdf_page(path: &Path, index: u32, max_px: u32) -> Option<(Thumbnail, u32)> {
+    pdf_preview(path, index, max_px, || {})
+}
+
+pub fn pdf_preview(
+    path: &Path,
+    index: u32,
+    max_px: u32,
+    rendering: impl FnOnce(),
+) -> Option<(Thumbnail, u32)> {
+    with_pdf_page(path, index, rendering, |page, count| {
+        pdf_bitmap(page, PdfRender::Page(max_px)).map(|image| (image, count))
+    })
+}
+
+pub fn pdf_region(path: &Path, index: u32, region: PdfRegion) -> Option<Thumbnail> {
+    with_pdf_page(
+        path,
+        index,
+        || {},
+        |page, _| {
+            pdf_bitmap(page, PdfRender::Region(region))
+                .filter(|image| image.width == region.width && image.height == region.height)
+        },
+    )
+}
+
+fn with_pdf_page<T>(
+    path: &Path,
+    index: u32,
+    rendering: impl FnOnce(),
+    render: impl FnOnce(&PdfPage, u32) -> Option<T>,
+) -> Option<T> {
     if !path.is_file() {
         return None;
     }
@@ -96,38 +129,68 @@ pub fn pdf_page(path: &Path, index: u32, max_px: u32) -> Option<(Thumbnail, u32)
         if index >= count {
             return None;
         }
+        rendering();
         let page = doc.GetPage(index).ok()?;
-        let thumbnail = fast_pdf_bitmap(&page, max_px).or_else(|| {
-            let stream = render_pdf_bitmap(&page, max_px, false)?;
-            let size = u32::try_from(stream.Size().ok()?).ok()?;
-            if size == 0 {
-                return None;
-            }
-            let input = stream.GetInputStreamAt(0).ok()?;
-            let reader = DataReader::CreateDataReader(&input).ok()?;
-            reader.LoadAsync(size).ok()?.join().ok()?;
-            let mut buf = vec![0u8; size as usize];
-            reader.ReadBytes(&mut buf).ok()?;
-            from_encoded(&buf, max_px)
-        })?;
-        Some((thumbnail, count))
+        render(&page, count)
     }
+}
+
+#[derive(Clone, Copy)]
+enum PdfRender {
+    Page(u32),
+    Region(PdfRegion),
+}
+
+fn pdf_bitmap(page: &PdfPage, render: PdfRender) -> Option<Thumbnail> {
+    let max_px = match render {
+        PdfRender::Page(max_px) => max_px,
+        PdfRender::Region(region) => region.width.max(region.height),
+    };
+    fast_pdf_bitmap(page, render, max_px).or_else(|| {
+        let stream = render_pdf_bitmap(page, render, false)?;
+        let size = u32::try_from(stream.Size().ok()?).ok()?;
+        if size == 0 {
+            return None;
+        }
+        let input = stream.GetInputStreamAt(0).ok()?;
+        let reader = DataReader::CreateDataReader(&input).ok()?;
+        reader.LoadAsync(size).ok()?.join().ok()?;
+        let mut buf = vec![0u8; size as usize];
+        reader.ReadBytes(&mut buf).ok()?;
+        from_encoded(&buf, max_px)
+    })
 }
 
 fn render_pdf_bitmap(
     page: &PdfPage,
-    max_px: u32,
+    render: PdfRender,
     uncompressed: bool,
 ) -> Option<InMemoryRandomAccessStream> {
     let stream = InMemoryRandomAccessStream::new().ok()?;
     let opts = PdfPageRenderOptions::new().ok()?;
     let size = page.Size().ok()?;
-    // Set the long edge so a portrait page fits the same pixel budget as a
-    // landscape page. Windows scales the other edge to preserve the aspect ratio.
-    if size.Height > size.Width {
-        opts.SetDestinationHeight(max_px).ok()?;
-    } else {
-        opts.SetDestinationWidth(max_px).ok()?;
+    match render {
+        PdfRender::Page(max_px) => {
+            // Windows scales the other edge to preserve the aspect ratio.
+            if size.Height > size.Width {
+                opts.SetDestinationHeight(max_px).ok()?;
+            } else {
+                opts.SetDestinationWidth(max_px).ok()?;
+            }
+        }
+        PdfRender::Region(region) => {
+            let x = size.Width / region.page_width as f32;
+            let y = size.Height / region.page_height as f32;
+            opts.SetSourceRect(Rect {
+                X: region.x as f32 * x,
+                Y: region.y as f32 * y,
+                Width: region.width as f32 * x,
+                Height: region.height as f32 * y,
+            })
+            .ok()?;
+            opts.SetDestinationWidth(region.width).ok()?;
+            opts.SetDestinationHeight(region.height).ok()?;
+        }
     }
     if uncompressed {
         opts.SetBitmapEncoderId(BitmapEncoder::BmpEncoderId().ok()?)
@@ -140,10 +203,10 @@ fn render_pdf_bitmap(
     Some(stream)
 }
 
-fn fast_pdf_bitmap(page: &PdfPage, max_px: u32) -> Option<Thumbnail> {
+fn fast_pdf_bitmap(page: &PdfPage, render: PdfRender, max_px: u32) -> Option<Thumbnail> {
     // The bitmap stays in memory, so PNG compression and a second resampling
     // pass would only delay showing the already sized page.
-    let stream = render_pdf_bitmap(page, max_px, true)?;
+    let stream = render_pdf_bitmap(page, render, true)?;
     stream.Seek(0).ok()?;
     let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.join().ok()?;
     let width = decoder.PixelWidth().ok()?;

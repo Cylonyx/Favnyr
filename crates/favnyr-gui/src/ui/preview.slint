@@ -5,7 +5,7 @@
 // selected, copied and searched, and offers the two ways out: the file's own
 // application, or its folder.
 
-import { PreviewMatch, PreviewView } from "types.slint";
+import { PdfRegion, PreviewMatch, PreviewPhase, PreviewView } from "types.slint";
 import { KeyAdapter, NavKeys } from "globals.slint";
 import { Strings } from "strings.slint";
 import { Theme, Tokens } from "theme.slint";
@@ -127,6 +127,7 @@ export component PreviewPane inherits Rectangle {
     callback text-focused();
     // Asks for the page `delta` pages away in a document.
     callback turn-page(int);
+    callback render-pdf-detail(int, int, PdfRegion);
     // Asks for the file `delta` files away in the listing the preview came from.
     callback step-file(int);
     callback detach();
@@ -316,16 +317,19 @@ export component PreviewPane inherits Rectangle {
     // Another file or page is on its way while the current one stays shown.
     // A read that lasts dims it and says so; a quick one changes nothing.
     property <bool> reading: root.preview.busy && root.preview.state != 0;
+    property <string> loading-status: root.preview.phase == PreviewPhase.opening-pdf ? Strings.preview-opening-pdf
+        : root.preview.phase == PreviewPhase.rendering-page ? Strings.preview-rendering-page
+        : root.preview.rendering-detail ? Strings.preview-rendering-detail : Strings.preview-loading;
     // The followed selection has nothing to preview.
     property <bool> blank: root.preview.state == 4;
 
-    // Size of the picture in its rendered pixels, which were rendered for
-    // the physical screen, hence `phx`.
-    property <length> natural-w: root.preview.image.width * 1phx;
-    property <length> natural-h: root.preview.image.height * 1phx;
-    // Scale showing the whole picture, never above its own size: a small
-    // picture or icon stays sharp.
-    property <float> fit: min(1, min(
+    // Keep a PDF's zoom independent of the bitmap that first reaches the pane.
+    property <float> page-layout-scale: root.preview.document
+        ? 1024 / max(1, root.preview.image.width, root.preview.image.height) : 1;
+    property <length> natural-w: root.preview.image.width * root.page-layout-scale * 1phx;
+    property <length> natural-h: root.preview.image.height * root.page-layout-scale * 1phx;
+    // A PDF's first bitmap can fill the pane while the sharper crop renders.
+    property <float> fit: min(root.preview.document ? root.pdf-max-zoom : 1, min(
         content.width / max(1phx, root.natural-w),
         content.height / max(1phx, root.natural-h)));
     // Scale filling the width, for reading a document page.
@@ -333,7 +337,8 @@ export component PreviewPane inherits Rectangle {
     // A zoom of 0 fits the picture to the pane.
     property <float> zoom: 0;
     property <bool> zoomed: root.zoom > 0;
-    property <float> max-zoom: max(root.fit, 4);
+    property <float> pdf-max-zoom: 65536phx / max(1phx, root.natural-w, root.natural-h);
+    property <float> max-zoom: root.preview.document ? root.pdf-max-zoom : 4;
     property <float> scale: root.zoomed ? root.zoom : root.fit;
     property <length> shown-w: root.natural-w * root.scale;
     property <length> shown-h: root.natural-h * root.scale;
@@ -350,6 +355,63 @@ export component PreviewPane inherits Rectangle {
         + root.bounded(root.pan-x, root.shown-w, content.width);
     property <length> top: (content.height - root.shown-h) / 2
         + root.bounded(root.pan-y, root.shown-h, content.height);
+
+    // Keep the first bitmap as the page's coordinate system during refinement.
+    // The crop is sized in physical pixels, with a ceiling for very large panes.
+    property <PdfRegion> detail: root.preview.detail-region;
+    property <float> detail-density: min(1, 4094phx / max(1phx,
+        min(content.width, root.shown-w), min(content.height, root.shown-h)));
+    property <int> detail-page-w: max(1, round(root.shown-w / 1phx * root.detail-density));
+    property <int> detail-page-h: max(1, round(root.shown-h / 1phx * root.detail-density));
+    property <bool> needs-detail: root.shown-w > root.preview.image.width * 1phx
+        || root.shown-h > root.preview.image.height * 1phx;
+    property <bool> detail-visible: root.preview.document && !root.preview.busy && root.needs-detail
+        && root.detail.width > 0 && root.detail.page-width == root.detail-page-w
+        && root.detail.page-height == root.detail-page-h;
+    property <PdfRegion> detail-target: root.pdf-crop();
+    changed detail-target => {
+        detail-timer.running = root.detail-target.width > 0;
+        if (detail-timer.running) { detail-timer.restart(); }
+    }
+    detail-timer := Timer {
+        interval: 60ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.detail-target.width > 0) {
+                root.render-pdf-detail(root.preview.file-id, root.preview.page, root.detail-target);
+            }
+        }
+    }
+
+    pure function pdf-crop() -> PdfRegion {
+        if (!root.preview.document || root.preview.state != 1 || root.preview.busy || !root.needs-detail
+            || root.shown-w <= 0px || root.shown-h <= 0px
+            || content.width <= 0px || content.height <= 0px) {
+            return { };
+        }
+        let left = max(0, floor(-root.left / root.shown-w * root.detail-page-w));
+        let top = max(0, floor(-root.top / root.shown-h * root.detail-page-h));
+        let right = min(root.detail-page-w,
+            ceil((content.width - root.left) / root.shown-w * root.detail-page-w));
+        let bottom = min(root.detail-page-h,
+            ceil((content.height - root.top) / root.shown-h * root.detail-page-h));
+        if (root.detail-visible && root.detail.x <= left && root.detail.y <= top
+            && root.detail.x + root.detail.width >= right && root.detail.y + root.detail.height >= bottom) {
+            return { };
+        }
+        // Allow a short pan to reuse the already rendered crop.
+        let margin-x = max(0, min(160, floor((4096 - (right - left)) / 2)));
+        let margin-y = max(0, min(160, floor((4096 - (bottom - top)) / 2)));
+        let x = max(0, left - margin-x);
+        let y = max(0, top - margin-y);
+        return {
+            page-width: root.detail-page-w, page-height: root.detail-page-h,
+            x: x, y: y,
+            width: min(root.detail-page-w, right + margin-x) - x,
+            height: min(root.detail-page-h, bottom + margin-y) - y,
+        };
+    }
 
     // Another page keeps the zoom and starts at the top.
     property <int> shown-page: root.preview.page;
@@ -525,6 +587,15 @@ export component PreviewPane inherits Rectangle {
                 height: root.shown-h;
             }
 
+            if root.detail-visible : Image {
+                source: root.preview.detail-image;
+                image-fit: fill;
+                x: root.left + root.shown-w * root.detail.x / root.detail.page-width;
+                y: root.top + root.shown-h * root.detail.y / root.detail.page-height;
+                width: root.shown-w * root.detail.width / root.detail.page-width;
+                height: root.shown-h * root.detail.height / root.detail.page-height;
+            }
+
             // The wheel zooms a PDF page around the pointer. Ctrl+wheel does
             // the same for pictures. Drag to pan when the content overflows.
             if root.preview.state == 1 : TouchArea {
@@ -668,7 +739,7 @@ export component PreviewPane inherits Rectangle {
                 x: 16px;
                 width: content.width - 32px;
                 y: (content.height - self.height) / 2;
-                text: root.preview.state == 0 ? Strings.preview-loading : root.preview.message;
+                text: root.preview.state == 0 ? root.loading-status : root.preview.message;
                 font-size: 13px;
                 color: Theme.foreground.with-alpha(0.6);
                 horizontal-alignment: center;
@@ -691,12 +762,12 @@ export component PreviewPane inherits Rectangle {
         loading-label := Text {
             x: 10px;
             y: (parent.height - self.height) / 2;
-            text: Strings.preview-loading;
+            text: root.loading-status;
             font-size: 11px;
             color: Theme.foreground;
         }
         states [
-            shown when root.reading : {
+            shown when root.reading || (root.preview.rendering-detail && root.needs-detail) : {
                 opacity: 1;
                 in {
                     animate opacity { delay: 300ms; duration: 150ms; }

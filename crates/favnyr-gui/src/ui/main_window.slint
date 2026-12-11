@@ -26,7 +26,7 @@ import { HorizontalBox, Palette, VerticalBox } from "std-widgets.slint";
 import { Button, CheckBox, ComboBox, LineEdit, RadioButton, ScrollView, SpinBox } from "widgets.slint";
 import {
     CascadeAnchor, ColumnInfo, Crumb, FavNode, FileRow, ItemGrid, ItemRect,
-    MenuShortcuts, OpenerItem, OpProgress, OrphanRow, OwRecipe, PanelBox, PanelView, PreviewMatch, PreviewView, PropRow,
+    MenuShortcuts, OpenerItem, OpProgress, OrphanRow, OwRecipe, PanelBox, PanelView, PdfRegion, PreviewMatch, PreviewPhase, PreviewView, PropRow,
     ShellCtxEntry, ShellExtRow, ShortcutCap, ShortcutGroup, ShortcutRow, SidebarHiddenEntry, SidebarPlace,
     SectionRow, SplitterView, TabInfo, TabBarState, TabDropGap, TabGroupChoice, TerminalLine,
     TerminalMenuEntry, WorkspaceEntry, QuicklaunchEntry
@@ -63,7 +63,7 @@ export {
     BulkRenameInputs, BulkRenameOptions, BulkRenameRow,
     TabInfo, TabBarState, TabDropGap, TabGroupChoice, Crumb, WorkspaceEntry, QuicklaunchEntry, SidebarPlace, SidebarHiddenEntry, TerminalLine, TerminalMenuEntry, OpenerItem, ShellCtxEntry, OrphanRow,
     ShellExtRow, FavNode, ColumnInfo, MenuShortcuts, ShortcutCap, ShortcutRow, ShortcutGroup,
-    FileRow, PanelBox, ItemGrid, ItemRect, PanelView, PreviewMatch, PreviewView, SectionRow, SplitterView, OwRecipe,
+    FileRow, PanelBox, ItemGrid, ItemRect, PanelView, PdfRegion, PreviewMatch, PreviewPhase, PreviewView, SectionRow, SplitterView, OwRecipe,
     OpProgress, PropRow,
     Strings, TextMetrics, CtxNav, KeyAdapter, NavKeys, Theme
 }
@@ -1147,6 +1147,7 @@ export component MainWindow inherits Window {
     callback preview-show-in-folder(int /*panel*/);
     // Turns the pages of the document a view previews.
     callback preview-turn(int /*panel*/, int /*delta*/);
+    callback preview-render-pdf-detail(int /*panel*/, int /*file*/, int /*page*/, PdfRegion);
     // Searches the text a view previews, from a byte offset, forward or back.
     callback preview-find(int /*panel*/, string, int, bool) -> PreviewMatch;
     // Shows the previous (-1) or next (1) file of the listing a preview was
@@ -3420,6 +3421,7 @@ export component MainWindow inherits Window {
                     preview-open => { root.preview-open(idx); }
                     preview-show-in-folder => { root.preview-show-in-folder(idx); }
                     preview-turn(delta) => { root.preview-turn(idx, delta); }
+                    preview-render-pdf-detail(file, page, region) => { root.preview-render-pdf-detail(idx, file, page, region); }
                     preview-step(delta) => { root.preview-step(idx, delta); }
                     preview-detach => { root.preview-detach(idx); }
                     toggle-sticky-preview => { root.toggle-sticky-preview(idx); }

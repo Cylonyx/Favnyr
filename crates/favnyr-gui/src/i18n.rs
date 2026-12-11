@@ -368,6 +368,9 @@ fn apply_global(strings: Strings<'_>, c: &HashMap<String, String>) {
     strings.set_preview_workspace(g("preview_workspace"));
     strings.set_preview_show_in_folder(g("preview_show_in_folder"));
     strings.set_preview_loading(g("preview_loading"));
+    strings.set_preview_opening_pdf(g("preview_opening_pdf"));
+    strings.set_preview_rendering_page(g("preview_rendering_page"));
+    strings.set_preview_rendering_detail(g("preview_rendering_detail"));
     strings.set_preview_prev_page(g("preview_prev_page"));
     strings.set_preview_next_page(g("preview_next_page"));
     strings.set_preview_page_number(g("preview_page_number"));
@@ -1190,6 +1193,9 @@ mod tests {
                 "preview_workspace",
                 "preview_show_in_folder",
                 "preview_loading",
+                "preview_opening_pdf",
+                "preview_rendering_page",
+                "preview_rendering_detail",
                 "preview_unsupported",
                 "preview_missing",
                 "preview_failed",

@@ -2,10 +2,11 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Thumbnail;
 use super::decode::downscale;
-use super::tools::{TOOL_TIMEOUT, no_console, run_bounded};
+use super::tools::{TOOL_TIMEOUT, no_console, run_bounded, run_bounded_output};
 
 /// Thumbnail of a PDF's 1st page via the **poppler** tools (`pdftoppm` then
 /// `pdftocairo`), using optional installed executables.
@@ -19,23 +20,69 @@ pub fn from_pdf(path: &Path, max_px: u32) -> Option<Thumbnail> {
 /// by `max_px`. Both tools write `<prefix>.png` with `-singlefile`. `None` for
 /// a page past the end, as for any other failure.
 pub fn from_pdf_page(path: &Path, page: u32, max_px: u32) -> Option<Thumbnail> {
+    render(path, page, &["-scale-to", &max_px.to_string()], max_px)
+}
+
+/// A crop measured in pixels of the page at the requested render scale.
+#[derive(Clone, Copy)]
+pub struct PdfRegion {
+    pub page_width: u32,
+    pub page_height: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn from_pdf_region(path: &Path, page: u32, region: PdfRegion) -> Option<Thumbnail> {
+    render(
+        path,
+        page,
+        &[
+            "-scale-to-x",
+            &region.page_width.to_string(),
+            "-scale-to-y",
+            &region.page_height.to_string(),
+            "-x",
+            &region.x.to_string(),
+            "-y",
+            &region.y.to_string(),
+            "-W",
+            &region.width.to_string(),
+            "-H",
+            &region.height.to_string(),
+        ],
+        region.width.max(region.height),
+    )
+    .filter(|image| image.width == region.width && image.height == region.height)
+}
+
+fn render(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<Thumbnail> {
     // Strict filter: `generate` routes ALL `Document`s here; only PDF has a
     // render (avoids launching poppler on a .txt/.docx).
     if !is_pdf(path) {
         return None;
+    }
+    let number = page.saturating_add(1);
+    if let Some(image) = render_ppm(path, number, args, max_px) {
+        return Some(image);
     }
     // Unique output prefix in the temp folder → `<prefix>.png`.
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let prefix = std::env::temp_dir().join(format!("favnyr-pdf-{stamp}"));
+    static SERIAL: AtomicUsize = AtomicUsize::new(0);
+    let pid = std::process::id();
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    let prefix = std::env::temp_dir().join(format!("favnyr-pdf-{pid}-{stamp}-{serial}"));
     let png = prefix.with_extension("png");
 
-    let number = page.saturating_add(1);
-    let ran = run_pdf_tool("pdftoppm", path, &prefix, number, max_px)
-        || run_pdf_tool("pdftocairo", path, &prefix, number, max_px);
-
+    let ran = ["pdftoppm", "pdftocairo"].into_iter().any(|tool| {
+        let mut cmd = pdf_command(tool, path, number, args);
+        cmd.arg("-png").arg(&prefix);
+        run_bounded(cmd, TOOL_TIMEOUT).is_some()
+    });
     let result = if ran {
         std::fs::read(&png)
             .ok()
@@ -46,6 +93,50 @@ pub fn from_pdf_page(path: &Path, page: u32, max_px: u32) -> Option<Thumbnail> {
     };
     let _ = std::fs::remove_file(&png); // best-effort cleanup
     result
+}
+
+fn render_ppm(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<Thumbnail> {
+    let max_px = max_px as usize;
+    let limit = max_px
+        .checked_mul(max_px)?
+        .checked_mul(3)?
+        .checked_add(128)?;
+    let output = run_bounded_output(
+        pdf_command("pdftoppm", path, page, args),
+        TOOL_TIMEOUT,
+        limit,
+    )?;
+    output.complete.then(|| decode_ppm(&output.bytes, max_px))?
+}
+
+// pdftoppm writes a three-line P6 header followed by uncompressed RGB.
+fn decode_ppm(bytes: &[u8], max_px: usize) -> Option<Thumbnail> {
+    let mut parts = bytes.splitn(4, |&byte| byte == b'\n');
+    if parts.next()? != b"P6" {
+        return None;
+    }
+    let (width, height) = std::str::from_utf8(parts.next()?).ok()?.split_once(' ')?;
+    let (width, height): (u32, u32) = (width.parse().ok()?, height.parse().ok()?);
+    if !(1..=max_px).contains(&(width as usize))
+        || !(1..=max_px).contains(&(height as usize))
+        || parts.next()? != b"255"
+    {
+        return None;
+    }
+    let rgb = parts.next()?;
+    let pixels = (width as usize).checked_mul(height as usize)?;
+    if rgb.len() != pixels.checked_mul(3)? {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(pixels.checked_mul(4)?);
+    for pixel in rgb.chunks_exact(3) {
+        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+    }
+    Some(Thumbnail {
+        width,
+        height,
+        rgba,
+    })
 }
 
 /// Number of pages of a PDF, read by `pdfinfo` from the same Poppler tools.
@@ -74,27 +165,19 @@ fn page_count_from_info(info: &str) -> Option<u32> {
         .filter(|&count| count > 0)
 }
 
-/// Runs a poppler tool (`pdftoppm`/`pdftocairo`) to render page `number`,
-/// counted from 1, into `<out_prefix>.png`. Returns `true` if the tool
-/// finished successfully.
-fn run_pdf_tool(tool: &str, pdf: &Path, out_prefix: &Path, number: u32, max_px: u32) -> bool {
+fn pdf_command(tool: &str, pdf: &Path, number: u32, args: &[&str]) -> Command {
     let number = number.to_string();
     let mut cmd = Command::new(tool);
-    // `-f N -l N -singlefile` = that page only; `-scale-to N` bounds the large side.
-    cmd.args([
-        "-png",
-        "-f",
-        &number,
-        "-l",
-        &number,
-        "-singlefile",
-        "-scale-to",
-    ])
-    .arg(max_px.to_string())
-    .arg(pdf)
-    .arg(out_prefix);
+    // Both tools take crop coordinates in the rotated page. Tell pdftoppm
+    // to also interpret the requested width and height in that orientation.
+    if tool == "pdftoppm" && args.first() == Some(&"-scale-to-x") {
+        cmd.arg("-scale-dimension-before-rotation");
+    }
+    cmd.args(["-f", &number, "-l", &number, "-singlefile"])
+        .args(args)
+        .arg(pdf);
     no_console(&mut cmd);
-    run_bounded(cmd, TOOL_TIMEOUT).is_some()
+    cmd
 }
 
 #[cfg(test)]
@@ -107,5 +190,15 @@ mod tests {
         assert_eq!(page_count_from_info(info), Some(12));
         assert_eq!(page_count_from_info("Pages: 0\n"), None);
         assert_eq!(page_count_from_info("Producer: tool01\n"), None);
+    }
+
+    #[test]
+    fn the_raw_poppler_preview_reads_exactly_the_declared_pixels() {
+        let raster = b"P6\n2 1\n255\n\n\0\xfe\x01\x02\x03";
+        let image = decode_ppm(raster, 2).unwrap();
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!(image.rgba, [10, 0, 254, 255, 1, 2, 3, 255]);
+        assert!(decode_ppm(raster, 1).is_none());
+        assert!(decode_ppm(&raster[..raster.len() - 1], 2).is_none());
     }
 }

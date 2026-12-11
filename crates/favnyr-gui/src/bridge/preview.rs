@@ -7,11 +7,16 @@
 //! bounded reader for text, then published to the `panel-previews` model.
 //! Nothing here ever opens a file for writing.
 
+use std::cell::OnceCell;
+
 use super::tabs::TabId;
 use super::*;
+use crate::PreviewPhase;
 use crate::navigation_history::NavHistory;
 
 mod floating;
+mod pdf;
+mod pdf_detail;
 pub(super) use floating::{
     apply_language as apply_floating_language, close as close_floating, paint as paint_floating,
 };
@@ -253,6 +258,7 @@ fn find_from(text: &str, query: &str, from: usize, forward: bool) -> PreviewMatc
 /// What the worker found, sent back to the interface thread.
 enum Found {
     Image(Thumbnail),
+    Pdf(pdf::Raster),
     /// The interface decodes the resolved file, not its shortcut.
     Svg(PathBuf),
     Text {
@@ -279,6 +285,7 @@ struct Job {
     file: PathBuf,
     page: u32,
     serial: u64,
+    refresh: bool,
 }
 
 struct Delivery {
@@ -288,11 +295,24 @@ struct Delivery {
     size: u64,
     modified: Option<i64>,
     dimensions: Option<(u32, u32)>,
-    document: bool,
     /// Pages of a document, when known.
     pages: Option<u32>,
+    #[cfg(not(windows))]
+    pdf_page_key: Option<pdf::PageKey>,
     /// Length of a video, in seconds.
     duration: Option<f64>,
+}
+
+enum ReadUpdate {
+    Phase(PreviewPhase),
+    #[cfg(not(windows))]
+    PageCount(u32),
+}
+
+struct ReadStatus {
+    tab: TabId,
+    revision: u64,
+    update: ReadUpdate,
 }
 
 /// What a preview tab shows, kept while it is the active tab of a view.
@@ -305,6 +325,8 @@ struct Shown {
     info: SharedString,
     /// File and page whose content the view holds.
     content_of: Option<(PathBuf, u32)>,
+    revision: u64,
+    pending_detail: Option<crate::PdfRegion>,
 }
 
 /// Preview requests and their results, shared by every view of the window.
@@ -322,6 +344,10 @@ pub(super) struct State {
     queued: RefCell<HashMap<TabId, Job>>,
     shown: RefCell<HashMap<TabId, Shown>>,
     deliveries: Arc<Mutex<Vec<Delivery>>>,
+    updates: Arc<Mutex<Vec<ReadStatus>>>,
+    pdf_cache: Arc<pdf::Cache>,
+    listing_thumbnails: OnceCell<Rc<RefCell<ThumbLru>>>,
+    pdf_detail: pdf_detail::Renders,
     /// One watch per preview on screen, and the tabs whose file changed
     /// since the last reading, read again together once changes settle.
     watches: RefCell<HashMap<TabId, Watch>>,
@@ -484,11 +510,17 @@ impl Watch {
 }
 
 pub(super) fn install(window: &MainWindow, state: &AppState) {
+    let _ = state
+        .preview
+        .listing_thumbnails
+        .set(state.thumb_cache.clone());
     let st = state.clone();
     let weak = window.as_weak();
     window.on_preview_ready(move || {
         let Some(w) = weak.upgrade() else { return };
         apply_deliveries(&w, &st);
+        apply_read_updates(&w, &st);
+        pdf_detail::apply_deliveries(&w, &st);
     });
 
     let st = state.clone();
@@ -574,6 +606,16 @@ pub(super) fn install(window: &MainWindow, state: &AppState) {
     window.on_preview_turn(move |panel, delta| {
         let Some(w) = weak.upgrade() else { return };
         turn_page(&w, &st, panel as usize, delta);
+    });
+
+    let st = state.clone();
+    let weak = window.as_weak();
+    window.on_preview_render_pdf_detail(move |panel, file, page, region| {
+        if let (Some(w), Some(job)) = (weak.upgrade(), preview_of(&st, panel as usize)) {
+            if pdf_detail::request(&w, &st.preview, &job, file, page, region) {
+                publish_view(&w, &st, job.tab);
+            }
+        }
     });
 
     let st = state.clone();
@@ -670,6 +712,7 @@ fn job_of(panel: &Panel) -> Option<Job> {
         file: file.to_path_buf(),
         page: tab.preview_page,
         serial: 0,
+        refresh: false,
     })
 }
 
@@ -837,6 +880,7 @@ impl Sticky {
             file: file.clone(),
             page: self.page,
             serial: 0,
+            refresh: false,
         })
     }
 }
@@ -1355,7 +1399,8 @@ pub(super) fn show(window: &MainWindow, state: &AppState, panel: usize) {
 
 /// Reads the preview of view `panel` again, after the file may have changed.
 pub(super) fn reload(window: &MainWindow, state: &AppState, panel: usize) {
-    if let Some(job) = preview_of(state, panel) {
+    if let Some(mut job) = preview_of(state, panel) {
+        job.refresh = true;
         request(window, &state.preview, job);
         update_panels_ui(window, state);
     }
@@ -1413,9 +1458,11 @@ fn request(window: &MainWindow, previews: &State, mut job: Job) {
         let entry = shown.entry(job.tab).or_insert_with(|| Shown {
             file: job.file.clone(),
             page: job.page,
-            view: PreviewView::default(),
+            view: opening_view(previews, &job.file, job.page),
             info: SharedString::new(),
             content_of: None,
+            revision: serial,
+            pending_detail: None,
         });
         entry.view.file_id = file_id(&job.file);
         if entry.file != job.file {
@@ -1423,6 +1470,11 @@ fn request(window: &MainWindow, previews: &State, mut job: Job) {
             entry.info = SharedString::new();
             entry.view.pages = 0;
             entry.view.pixel_width = 0;
+            if let Some(image) = cached_pdf_thumbnail(previews, &job.file, job.page) {
+                entry.view.state = 1;
+                entry.view.document = true;
+                entry.view.image = image;
+            }
         }
         // The page counter follows the keys at once, while the page itself
         // is on its way.
@@ -1431,6 +1483,12 @@ fn request(window: &MainWindow, previews: &State, mut job: Job) {
         entry.page = job.page;
         entry.view.title = file_title(&job.file).into();
         entry.view.busy = true;
+        entry.view.phase = opening_phase(&job.file);
+        entry.view.rendering_detail = false;
+        entry.revision = serial;
+        entry.pending_detail = None;
+        entry.view.detail_region = Default::default();
+        entry.view.detail_image = Image::default();
     }
     if previews.running.borrow().contains(&job.tab) {
         previews.queued.borrow_mut().insert(job.tab, job);
@@ -1452,19 +1510,60 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
         );
     let max_px = render_size(size);
     let deliveries = state.deliveries.clone();
+    let updates = state.updates.clone();
+    let cache = state.pdf_cache.clone();
     let weak = window.as_weak();
     let spawned = std::thread::Builder::new()
         .name("favnyr-preview".into())
         .spawn(move || {
-            let delivery = read(job, max_px);
+            let revision = job.serial;
+            let wake_window = || {
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(window) = weak.upgrade() {
+                        window.invoke_preview_ready();
+                    }
+                });
+            };
+            let update = |update| {
+                if let Ok(mut queue) = updates.lock() {
+                    queue.push(ReadStatus {
+                        tab,
+                        revision,
+                        update,
+                    });
+                }
+                wake_window();
+            };
+            let delivery = read(job, max_px, &cache, |phase| {
+                update(ReadUpdate::Phase(phase))
+            });
+            #[cfg(not(windows))]
+            let mut delivery = delivery;
+            #[cfg(not(windows))]
+            let page_key = delivery.pdf_page_key.take();
+            #[cfg(not(windows))]
+            let count_file = (matches!(delivery.found, Found::Pdf(_)) && delivery.pages.is_none())
+                .then(|| {
+                    delivery
+                        .resolved
+                        .as_ref()
+                        .unwrap_or(&delivery.job.file)
+                        .clone()
+                });
             if let Ok(mut queue) = deliveries.lock() {
                 queue.push(delivery);
             }
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(window) = weak.upgrade() {
-                    window.invoke_preview_ready();
+            wake_window();
+            #[cfg(not(windows))]
+            if let Some(file) = count_file
+                && let Some(pages) = thumbnail::pdf_page_count(&file)
+            {
+                if let Some(key) = page_key {
+                    cache.set_count(&key, pages);
                 }
-            });
+                update(ReadUpdate::PageCount(pages));
+            }
         });
     match spawned {
         Ok(_) => {
@@ -1472,6 +1571,45 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
         }
         Err(error) => error!(%error, "preview worker could not start"),
     }
+}
+
+fn opening_phase(file: &Path) -> PreviewPhase {
+    if file
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        PreviewPhase::OpeningPdf
+    } else {
+        PreviewPhase::Generic
+    }
+}
+
+fn cached_pdf_thumbnail(state: &State, file: &Path, page: u32) -> Option<Image> {
+    if page != 0 || opening_phase(file) != PreviewPhase::OpeningPdf {
+        return None;
+    }
+    state
+        .listing_thumbnails
+        .get()?
+        .borrow_mut()
+        .get(&file.to_string_lossy())
+}
+
+fn opening_view(state: &State, file: &Path, page: u32) -> PreviewView {
+    let mut view = PreviewView {
+        title: file_title(file).into(),
+        file_id: file_id(file),
+        phase: opening_phase(file),
+        page: page as i32,
+        busy: true,
+        ..Default::default()
+    };
+    if let Some(image) = cached_pdf_thumbnail(state, file, page) {
+        view.state = 1;
+        view.document = true;
+        view.image = image;
+    }
+    view
 }
 
 fn file_title(file: &Path) -> String {
@@ -1536,7 +1674,7 @@ fn resolve_preview_file(source: &Path) -> Result<PathBuf, Found> {
 }
 
 /// Resolves links and reads content off the interface thread.
-fn read(job: Job, max_px: u32) -> Delivery {
+fn read(job: Job, max_px: u32, cache: &pdf::Cache, progress: impl Fn(PreviewPhase)) -> Delivery {
     let mut delivery = Delivery {
         job,
         resolved: None,
@@ -1544,8 +1682,9 @@ fn read(job: Job, max_px: u32) -> Delivery {
         size: 0,
         modified: None,
         dimensions: None,
-        document: false,
         pages: None,
+        #[cfg(not(windows))]
+        pdf_page_key: None,
         duration: None,
     };
     let file = match resolve_preview_file(&delivery.job.file) {
@@ -1610,33 +1749,28 @@ fn read(job: Job, max_px: u32) -> Delivery {
             generate_thumb(&file, kind, max_px, None)
                 .map_or_else(|| not_rendered(kind), Found::Image)
         }
-        Route::Pdf => match render_pdf(&file, delivery.job.page, max_px) {
-            Some((pixels, pages)) => {
-                delivery.document = true;
-                delivery.pages = pages;
-                Found::Image(pixels)
+        Route::Pdf => {
+            if delivery.job.refresh {
+                cache.invalidate(&file);
             }
-            None => not_rendered(kind),
-        },
+            match pdf::render(&file, delivery.job.page, &metadata, cache, progress) {
+                Some((pixels, pages)) => {
+                    delivery.pages = pages;
+                    #[cfg(not(windows))]
+                    if pages.is_none() {
+                        delivery.pdf_page_key =
+                            pdf::PageKey::new(&file, &metadata, delivery.job.page);
+                    }
+                    Found::Pdf(pixels)
+                }
+                None => not_rendered(kind),
+            }
+        }
         Route::Svg if delivery.size <= MAX_SVG_BYTES => Found::Svg(file.clone()),
         Route::Svg | Route::None => Found::Unsupported,
         Route::Text => read_text(&file),
     };
     delivery
-}
-
-/// Page `page` of a PDF, counted from 0, with the document's page count
-/// when it is known.
-fn render_pdf(file: &Path, page: u32, max_px: u32) -> Option<(Thumbnail, Option<u32>)> {
-    #[cfg(windows)]
-    {
-        crate::winthumb::pdf_page(file, page, max_px).map(|(pixels, count)| (pixels, Some(count)))
-    }
-    #[cfg(not(windows))]
-    {
-        let pixels = thumbnail::from_pdf_page(file, page, max_px)?;
-        Some((pixels, thumbnail::pdf_page_count(file)))
-    }
 }
 
 /// Why a file of `kind` was not rendered: the optional tool its type needs on
@@ -1766,6 +1900,7 @@ fn apply_deliveries(window: &MainWindow, state: &AppState) {
             && (kept.view.state == 1 || kept.view.state == 2)
         {
             kept.view.busy = false;
+            kept.view.phase = PreviewPhase::Generic;
             continue;
         }
         previews.insert(tab, shown_from(&delivery, lang));
@@ -1775,6 +1910,45 @@ fn apply_deliveries(window: &MainWindow, state: &AppState) {
     }
     if update_panels {
         update_panels_ui(window, state);
+    }
+}
+
+fn apply_read_updates(window: &MainWindow, state: &AppState) {
+    let Ok(mut queue) = state.preview.updates.lock() else {
+        return;
+    };
+    let updates = std::mem::take(&mut *queue);
+    drop(queue);
+    let mut changed = HashSet::new();
+    {
+        let mut previews = state.preview.shown.borrow_mut();
+        for ReadStatus {
+            tab,
+            revision,
+            update,
+        } in updates
+        {
+            let Some(shown) = previews
+                .get_mut(&tab)
+                .filter(|shown| shown.revision == revision)
+            else {
+                continue;
+            };
+            match update {
+                ReadUpdate::Phase(phase) if shown.view.busy && shown.view.phase != phase => {
+                    shown.view.phase = phase;
+                }
+                #[cfg(not(windows))]
+                ReadUpdate::PageCount(count) if shown.view.document && !shown.view.busy => {
+                    shown.view.pages = count as i32;
+                }
+                _ => continue,
+            }
+            changed.insert(tab);
+        }
+    }
+    for tab in changed {
+        publish_view(window, state, tab);
     }
 }
 
@@ -1794,7 +1968,6 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
     let mut view = PreviewView {
         title: file_title(file).into(),
         file_id: file_id(file),
-        document: delivery.document,
         page: delivery.job.page as i32,
         pages: delivery.pages.map_or(0, |pages| pages as i32),
         pixel_width: delivery.dimensions.map_or(0, |(width, _)| width as i32),
@@ -1805,6 +1978,11 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
         Found::Image(pixels) => {
             view.state = 1;
             view.image = image_from_thumb(pixels);
+        }
+        Found::Pdf(pixels) => {
+            view.state = 1;
+            view.document = true;
+            view.image = Image::from_rgba8(pixels.clone());
         }
         Found::Svg(target) => match Image::load_from_path(target) {
             Ok(image) => {
@@ -1881,6 +2059,8 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
         view,
         info: info.join(" · ").into(),
         content_of: Some((file.clone(), delivery.job.page)),
+        revision: delivery.job.serial,
+        pending_detail: None,
     }
 }
 
@@ -1913,7 +2093,8 @@ fn reread_changed(window: &MainWindow, state: &AppState) {
         .as_ref()
         .filter(|floating| changed.contains(&floating.job.tab))
         .map(|floating| floating.job.clone());
-    if let Some(job) = job {
+    if let Some(mut job) = job {
+        job.refresh = true;
         floating::request_file(window, &state.preview, job);
     }
 }
@@ -1935,7 +2116,7 @@ pub(super) fn view_of(state: &AppState, panel: &Panel) -> PreviewView {
         && let Some(sticky) = panel.sticky_preview.borrow().as_ref()
     {
         return match &sticky.selection {
-            Followed::File(file) => view_for(&state.preview, sticky.id, file),
+            Followed::File(file) => view_for(&state.preview, sticky.id, file, sticky.page),
             Followed::Nothing(what) => blank_view(what),
         };
     }
@@ -1946,7 +2127,7 @@ pub(super) fn view_of(state: &AppState, panel: &Panel) -> PreviewView {
     let mut view = match &tab.preview_blank {
         // The followed selection has nothing to preview: said, with what it is.
         Some(what) => blank_view(what),
-        None => view_for(&state.preview, tab.id, file),
+        None => view_for(&state.preview, tab.id, file, tab.preview_page),
     };
     // Where the file stands among those it steps through, when it does.
     if tab.preview_blank.is_none()
@@ -1967,17 +2148,40 @@ fn blank_view(detail: &str) -> PreviewView {
     }
 }
 
-fn view_for(state: &State, id: TabId, file: &Path) -> PreviewView {
+fn view_for(state: &State, id: TabId, file: &Path, page: u32) -> PreviewView {
     state
         .shown
         .borrow()
         .get(&id)
         .filter(|shown| shown.file == file)
         .map(|shown| shown.view.clone())
-        .unwrap_or_else(|| PreviewView {
-            title: file_title(file).into(),
-            ..Default::default()
-        })
+        .unwrap_or_else(|| opening_view(state, file, page))
+}
+
+fn publish_view(window: &MainWindow, state: &AppState, tab: TabId) {
+    if state
+        .preview
+        .floating
+        .borrow()
+        .as_ref()
+        .is_some_and(|floating| floating.job.tab == tab)
+    {
+        floating::publish(&state.preview);
+        return;
+    }
+    let view = state
+        .panels
+        .borrow()
+        .iter()
+        .enumerate()
+        .find_map(|(index, panel)| {
+            job_of(panel)
+                .filter(|job| job.tab == tab)
+                .map(|_| (index, view_of(state, panel)))
+        });
+    if let Some((index, view)) = view {
+        window.get_panel_previews().set_row_data(index, view);
+    }
 }
 
 /// Footer of view `panel` when it shows a preview: facts about the file.
@@ -2129,13 +2333,44 @@ mod tests {
             file: link.clone(),
             page: 0,
             serial: 1,
+            refresh: false,
         };
-        let delivery = read(job.clone(), 1024);
+        let cache = pdf::Cache::default();
+        let delivery = read(job.clone(), 1024, &cache, |_| {});
         assert_eq!(delivery.job.file, link);
         assert_eq!(delivery.resolved.as_ref(), Some(&target));
         assert!(matches!(delivery.found, Found::Text { ref text, .. } if text == "File01"));
         std::fs::remove_file(&target).unwrap();
-        assert!(matches!(read(job, 1024).found, Found::Missing));
+        assert!(matches!(
+            read(job, 1024, &cache, |_| {}).found,
+            Found::Missing
+        ));
+    }
+
+    #[test]
+    fn an_existing_pdf_thumbnail_can_show_while_the_first_page_loads() {
+        crate::test_support::run(|| {
+            let state = State::default();
+            let file = Path::new("drawing.pdf");
+            let mut thumbnails = ThumbLru::new(8);
+            thumbnails.put(
+                file.to_string_lossy().into_owned(),
+                Image::from_rgba8(slint::SharedPixelBuffer::new(160, 120)),
+            );
+            assert!(
+                state
+                    .listing_thumbnails
+                    .set(Rc::new(RefCell::new(thumbnails)))
+                    .is_ok()
+            );
+            let first = opening_view(&state, file, 0);
+            assert_eq!(first.phase, PreviewPhase::OpeningPdf);
+            assert!(first.busy && first.document);
+            assert_eq!(first.image.size().width, 160);
+            let later = opening_view(&state, file, 1);
+            assert_eq!(later.state, 0);
+            assert_eq!((later.page, later.image.size().width), (1, 0));
+        });
     }
 
     #[test]
