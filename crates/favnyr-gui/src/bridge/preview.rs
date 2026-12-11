@@ -288,6 +288,7 @@ struct Delivery {
     size: u64,
     modified: Option<i64>,
     dimensions: Option<(u32, u32)>,
+    document: bool,
     /// Pages of a document, when known.
     pages: Option<u32>,
     /// Length of a video, in seconds.
@@ -532,6 +533,26 @@ pub(super) fn install(window: &MainWindow, state: &AppState) {
 
     let st = state.clone();
     let weak = window.as_weak();
+    window.on_toggle_sticky_preview(move |panel| {
+        let Some(w) = weak.upgrade() else { return };
+        {
+            let panels = st.panels.borrow();
+            let Some(panel) = panels
+                .get(panel as usize)
+                .filter(|p| p.tabs.shows_listing())
+            else {
+                return;
+            };
+            let mut sticky = panel.sticky_preview.borrow_mut();
+            if sticky.take().is_none() {
+                *sticky = Some(Sticky::new());
+            }
+        }
+        update_panels_ui(&w, &st);
+    });
+
+    let st = state.clone();
+    let weak = window.as_weak();
     window.on_preview_open(move |panel| {
         let Some(w) = weak.upgrade() else { return };
         let target = if panel == -1 {
@@ -630,8 +651,15 @@ fn find_in_preview(
 /// serial is set when the job is sent.
 fn preview_of(state: &AppState, panel: usize) -> Option<Job> {
     let panels = state.panels.borrow();
-    let book = &panels.get(panel)?.tabs;
-    let file = book.active_preview()?.to_path_buf();
+    job_of(panels.get(panel)?)
+}
+
+fn job_of(panel: &Panel) -> Option<Job> {
+    let book = &panel.tabs;
+    if book.shows_listing() {
+        return panel.sticky_preview.borrow().as_ref()?.job();
+    }
+    let file = book.active_preview()?;
     let tab = &book.tabs[book.active];
     // Following a selection with nothing to preview, it reads no file.
     if tab.preview_blank.is_some() {
@@ -639,7 +667,7 @@ fn preview_of(state: &AppState, panel: usize) -> Option<Job> {
     }
     Some(Job {
         tab: tab.id,
-        file,
+        file: file.to_path_buf(),
         page: tab.preview_page,
         serial: 0,
     })
@@ -785,6 +813,60 @@ enum Followed {
     Nothing(String),
 }
 
+pub(super) struct Sticky {
+    id: TabId,
+    selection: Followed,
+    page: u32,
+}
+
+impl Sticky {
+    fn new() -> Self {
+        Self {
+            id: TabId::new(),
+            selection: Followed::Nothing(String::new()),
+            page: 0,
+        }
+    }
+
+    fn job(&self) -> Option<Job> {
+        let Followed::File(file) = &self.selection else {
+            return None;
+        };
+        Some(Job {
+            tab: self.id,
+            file: file.clone(),
+            page: self.page,
+            serial: 0,
+        })
+    }
+}
+
+fn followed_selection(rows: &VecModel<FileRow>, lang: Lang) -> Followed {
+    let mut selected = rows.iter().filter(|row| row.selected);
+    let first = selected.next().map(|row| (row_path(&row), row.is_dir));
+    let count = usize::from(first.is_some()) + selected.count();
+    followed(count, first, lang)
+}
+
+pub(super) fn sync_sticky(state: &AppState, panel: &Panel, lang: Lang) -> bool {
+    let mut sticky = panel.sticky_preview.borrow_mut();
+    let Some(sticky) = sticky.as_mut() else {
+        return false;
+    };
+    let wanted = if panel.tabs.shows_listing() {
+        followed_selection(&panel.rows_model, lang)
+    } else {
+        Followed::Nothing(String::new())
+    };
+    if sticky.selection == wanted {
+        return false;
+    }
+    sticky.selection = wanted;
+    sticky.page = 0;
+    state.preview.shown.borrow_mut().remove(&sticky.id);
+    true
+}
+
 /// What a preview following a listing shows for a selection of `count`
 /// items, the first one being `first` (its path, and whether a folder).
 fn followed(count: usize, first: Option<(PathBuf, bool)>, lang: Lang) -> Followed {
@@ -805,11 +887,13 @@ fn followed(count: usize, first: Option<(PathBuf, bool)>, lang: Lang) -> Followe
     }
 }
 
-/// The selection of the active view changed: the previews following it
-/// catch up once it rests, so holding an arrow key reads only the file it
-/// stops on.
+/// The selection of the active view changed. The previews following it catch
+/// up once it rests, so holding an arrow key reads only the file it stops on.
 pub(super) fn selection_changed(window: &MainWindow, state: &AppState) {
-    let following = state.panels.borrow().iter().any(follows_a_view);
+    let following = state.panels.borrow().iter().any(|panel| {
+        follows_a_view(panel)
+            || (panel.tabs.shows_listing() && panel.sticky_preview.borrow().is_some())
+    });
     let floating = floating::selection_changed(state);
     if following || floating {
         schedule_follow(window, state, true);
@@ -844,9 +928,11 @@ fn follow_now(window: &MainWindow, state: &AppState) {
     floating::follow(window, &state.preview);
     let lang = state.config.borrow().language;
     let mut changes = Vec::new();
+    let mut sticky_changed = false;
     {
         let panels = state.panels.borrow();
         for (index, panel) in panels.iter().enumerate() {
+            sticky_changed |= sync_sticky(state, panel, lang);
             if !follows_a_view(panel) {
                 continue;
             }
@@ -863,10 +949,7 @@ fn follow_now(window: &MainWindow, state: &AppState) {
                 continue;
             }
             let rows = &origin.rows_model;
-            let mut selected = rows.iter().filter(|row| row.selected);
-            let first = selected.next().map(|row| (row_path(&row), row.is_dir));
-            let count = usize::from(first.is_some()) + selected.count();
-            let wanted = followed(count, first, lang);
+            let wanted = followed_selection(rows, lang);
             let unchanged = match &wanted {
                 Followed::File(file) => {
                     tab.preview_blank.is_none() && tab.preview_file.as_ref() == Some(file)
@@ -879,7 +962,7 @@ fn follow_now(window: &MainWindow, state: &AppState) {
             }
         }
     }
-    if changes.is_empty() {
+    if changes.is_empty() && !sticky_changed {
         return;
     }
     {
@@ -1289,11 +1372,18 @@ fn turn_page(window: &MainWindow, state: &AppState, panel: usize, delta: i32) {
     }
     {
         let mut panels = state.panels.borrow_mut();
-        let Some(book) = panels.get_mut(panel).map(|panel| &mut panel.tabs) else {
-            return;
-        };
-        let active = book.active;
-        book.tabs[active].preview_page = page;
+        let panel = &mut panels[panel];
+        if let Some(sticky) = panel
+            .sticky_preview
+            .get_mut()
+            .as_mut()
+            .filter(|p| p.id == job.tab)
+        {
+            sticky.page = page;
+        } else {
+            let book = &mut panel.tabs;
+            book.tabs[book.active].preview_page = page;
+        }
     }
     show(window, state, panel);
     update_panels_ui(window, state);
@@ -1454,6 +1544,7 @@ fn read(job: Job, max_px: u32) -> Delivery {
         size: 0,
         modified: None,
         dimensions: None,
+        document: false,
         pages: None,
         duration: None,
     };
@@ -1521,6 +1612,7 @@ fn read(job: Job, max_px: u32) -> Delivery {
         }
         Route::Pdf => match render_pdf(&file, delivery.job.page, max_px) {
             Some((pixels, pages)) => {
+                delivery.document = true;
                 delivery.pages = pages;
                 Found::Image(pixels)
             }
@@ -1702,6 +1794,7 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
     let mut view = PreviewView {
         title: file_title(file).into(),
         file_id: file_id(file),
+        document: delivery.document,
         page: delivery.job.page as i32,
         pages: delivery.pages.map_or(0, |pages| pages as i32),
         pixel_width: delivery.dimensions.map_or(0, |(width, _)| width as i32),
@@ -1807,10 +1900,7 @@ fn reread_changed(window: &MainWindow, state: &AppState) {
         .borrow()
         .iter()
         .enumerate()
-        .filter(|(_, panel)| {
-            panel.tabs.active_preview().is_some()
-                && changed.contains(&panel.tabs.tabs[panel.tabs.active].id)
-        })
+        .filter(|(_, panel)| job_of(panel).is_some_and(|job| changed.contains(&job.tab)))
         .map(|(index, _)| index)
         .collect();
     for panel in panels {
@@ -1841,28 +1931,22 @@ fn format_duration(seconds: f64) -> String {
 
 /// Content of view `panel` for the `panel-previews` model.
 pub(super) fn view_of(state: &AppState, panel: &Panel) -> PreviewView {
+    if panel.tabs.shows_listing()
+        && let Some(sticky) = panel.sticky_preview.borrow().as_ref()
+    {
+        return match &sticky.selection {
+            Followed::File(file) => view_for(&state.preview, sticky.id, file),
+            Followed::Nothing(what) => blank_view(what),
+        };
+    }
     let Some(file) = panel.tabs.active_preview() else {
         return PreviewView::default();
     };
     let tab = &panel.tabs.tabs[panel.tabs.active];
     let mut view = match &tab.preview_blank {
         // The followed selection has nothing to preview: said, with what it is.
-        Some(what) => PreviewView {
-            state: 4,
-            blank_detail: what.as_str().into(),
-            ..Default::default()
-        },
-        None => state
-            .preview
-            .shown
-            .borrow()
-            .get(&tab.id)
-            .filter(|shown| shown.file == file)
-            .map(|shown| shown.view.clone())
-            .unwrap_or_else(|| PreviewView {
-                title: file_title(file).into(),
-                ..Default::default()
-            }),
+        Some(what) => blank_view(what),
+        None => view_for(&state.preview, tab.id, file),
     };
     // Where the file stands among those it steps through, when it does.
     if tab.preview_blank.is_none()
@@ -1873,6 +1957,27 @@ pub(super) fn view_of(state: &AppState, panel: &Panel) -> PreviewView {
         view.siblings = siblings.len() as i32;
     }
     view
+}
+
+fn blank_view(detail: &str) -> PreviewView {
+    PreviewView {
+        state: 4,
+        blank_detail: detail.into(),
+        ..Default::default()
+    }
+}
+
+fn view_for(state: &State, id: TabId, file: &Path) -> PreviewView {
+    state
+        .shown
+        .borrow()
+        .get(&id)
+        .filter(|shown| shown.file == file)
+        .map(|shown| shown.view.clone())
+        .unwrap_or_else(|| PreviewView {
+            title: file_title(file).into(),
+            ..Default::default()
+        })
 }
 
 /// Footer of view `panel` when it shows a preview: facts about the file.
@@ -1916,14 +2021,11 @@ pub(super) fn resume_watches(state: &AppState) {
 /// on screen watches its file, and only those.
 pub(super) fn track(window: &MainWindow, state: &AppState, panels: &[Panel]) {
     // A preview following a selection with nothing to preview holds no file.
+    let jobs: Vec<Job> = panels.iter().filter_map(job_of).collect();
     let floating = state.preview.floating.borrow();
-    let mut on_screen: HashMap<TabId, &Path> = panels
+    let mut on_screen: HashMap<TabId, &Path> = jobs
         .iter()
-        .filter_map(|panel| {
-            let file = panel.tabs.active_preview()?;
-            let tab = &panel.tabs.tabs[panel.tabs.active];
-            tab.preview_blank.is_none().then_some((tab.id, file))
-        })
+        .map(|job| (job.tab, job.file.as_path()))
         .collect();
     if let Some(floating) = floating.as_ref() {
         on_screen.insert(floating.job.tab, &floating.job.file);
@@ -1965,30 +2067,16 @@ pub(super) fn track(window: &MainWindow, state: &AppState, panels: &[Panel]) {
     // A preview that came on screen without asking for its file, a tab moved
     // to another view, duplicated or received from another window, reads it
     // now.
-    let missing: Vec<Job> = panels
-        .iter()
-        .filter_map(|panel| {
-            let file = panel.tabs.active_preview()?;
-            let tab = &panel.tabs.tabs[panel.tabs.active];
-            if tab.preview_blank.is_some() {
-                return None;
-            }
-            let known = state
-                .preview
-                .shown
-                .borrow()
-                .get(&tab.id)
-                .is_some_and(|shown| shown.file == file && shown.page == tab.preview_page);
-            (!known).then(|| Job {
-                tab: tab.id,
-                file: file.to_path_buf(),
-                page: tab.preview_page,
-                serial: 0,
-            })
-        })
-        .collect();
-    for job in missing {
-        request(window, &state.preview, job);
+    for job in jobs {
+        let known = state
+            .preview
+            .shown
+            .borrow()
+            .get(&job.tab)
+            .is_some_and(|shown| shown.file == job.file && shown.page == job.page);
+        if !known {
+            request(window, &state.preview, job);
+        }
     }
     // A view update may come from a change of the selection a preview
     // follows, a listing replaced by another folder for one.
@@ -2159,6 +2247,45 @@ mod tests {
             followed(3, Some((at("photo01.jpg"), false)), lang),
             Followed::Nothing(i18n::footer_selection_text(lang, 3))
         );
+    }
+
+    #[test]
+    fn sticky_previews_follow_their_own_listing_and_reset_the_page_on_selection() {
+        let folder = PathBuf::from("documents");
+        let state = AppState::new_at(Config::default(), folder.clone(), 0);
+        let mut panels = state.panels.borrow_mut();
+        panels.push(Panel::with_mode(folder.clone(), Vec::new(), 0, false));
+        let row = |name: &str| FileRow {
+            name: name.into(),
+            path: "documents".into(),
+            selected: true,
+            ..Default::default()
+        };
+        let lang = Lang::default();
+        for (panel, name) in panels.iter().zip(["first.pdf", "second.pdf"]) {
+            *panel.sticky_preview.borrow_mut() = Some(Sticky::new());
+            panel.replace_rows(vec![row(name)]);
+            assert!(sync_sticky(&state, panel, lang));
+            assert_eq!(job_of(panel).unwrap().file, folder.join(name));
+            assert!(panel.tabs.shows_listing());
+        }
+        let panel = &mut panels[0];
+        let id = job_of(panel).unwrap().tab;
+        panel.sticky_preview.get_mut().as_mut().unwrap().page = 2;
+        assert!(!sync_sticky(&state, panel, lang));
+        assert_eq!(job_of(panel).unwrap().page, 2);
+
+        panel.replace_rows(vec![row("third.pdf")]);
+        assert!(sync_sticky(&state, panel, lang));
+        let job = job_of(panel).unwrap();
+        assert_eq!(job.file, folder.join("third.pdf"));
+        assert_eq!(job.page, 0);
+        assert_eq!(job.tab, id);
+
+        point_at(&mut panel.tabs.tabs[0], folder.join("fourth.pdf"));
+        assert!(sync_sticky(&state, panel, lang));
+        assert_ne!(job_of(panel).unwrap().tab, id);
+        assert!(panel.sticky_preview.get_mut().is_some());
     }
 
     #[test]

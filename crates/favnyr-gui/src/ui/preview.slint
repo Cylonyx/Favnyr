@@ -9,7 +9,7 @@ import { PreviewMatch, PreviewView } from "types.slint";
 import { KeyAdapter, NavKeys } from "globals.slint";
 import { Strings } from "strings.slint";
 import { Theme, Tokens } from "theme.slint";
-import { Button } from "widgets.slint";
+import { Button, LineEdit } from "widgets.slint";
 import { DeferredLineEditFocus, EditTextInput, NavIconButton } from "controls.slint";
 import { FilterBar, ViewStatusMessage } from "file_list.slint";
 import { ScrollView } from "widgets/scroll.slint";
@@ -21,14 +21,59 @@ global PreviewChoices {
     in-out property <bool> wrap: false;
 }
 
+component PreviewPageNumber inherits LineEdit {
+    in property <int> position;
+    in property <int> count;
+    callback jump(int);
+    callback cancel();
+
+    text: root.position;
+    min-width: max(36px, digits.preferred-width + 12px);
+    min-height: 26px;
+    horizontal-stretch: 0;
+    horizontal-alignment: center;
+    font-size: 12px;
+    text-padding: 4px;
+    input-type: number;
+    clear-button-enabled: false;
+    accessible-label: Strings.preview-page-number;
+
+    digits := Text {
+        visible: false;
+        text: root.count;
+        font-size: 12px;
+    }
+
+    changed position => { root.text = root.position; }
+    changed has-focus => { if (!root.has-focus) { root.text = root.position; } }
+    accepted(value) => {
+        root.text = root.position;
+        if (value.is-float()) {
+            let target = value.to-float();
+            if (target >= 1 && target <= root.count && target == round(target)) {
+                root.jump(round(target));
+            }
+        }
+    }
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            root.cancel();
+            return accept;
+        }
+        return reject;
+    }
+}
+
 component PreviewPager inherits HorizontalLayout {
     in property <int> position;
     in property <int> count;
+    in property <bool> editable-page;
     in property <image> previous-icon;
     in property <image> next-icon;
     in property <string> previous-tip;
     in property <string> next-tip;
     callback step(int);
+    callback cancel-edit();
 
     alignment: start;
     horizontal-stretch: 0;
@@ -40,8 +85,14 @@ component PreviewPager inherits HorizontalLayout {
         enabled: root.position > 1;
         clicked => { root.step(-1); }
     }
+    if root.editable-page : PreviewPageNumber {
+        position: root.position;
+        count: root.count;
+        jump(page) => { root.step(page - root.position); }
+        cancel => { root.cancel-edit(); }
+    }
     Text {
-        text: root.position + " / " + root.count;
+        text: root.editable-page ? "/ " + root.count : root.position + " / " + root.count;
         font-size: 12px;
         color: Theme.foreground;
         vertical-alignment: center;
@@ -57,6 +108,7 @@ component PreviewPager inherits HorizontalLayout {
 export component PreviewPane inherits Rectangle {
     in property <PreviewView> preview;
     in property <bool> compact: false;
+    in property <bool> sticky: false;
     // The view showing this preview is the active one.
     in property <bool> active;
     // The keyboard is on the list scope, free to be handed to the text. When
@@ -78,6 +130,7 @@ export component PreviewPane inherits Rectangle {
     // Asks for the file `delta` files away in the listing the preview came from.
     callback step-file(int);
     callback detach();
+    callback dismiss();
     // A key the text does not use, offered to the application's shortcuts.
     callback app-key(KeyEvent) -> bool;
     // Escape in the text: the preview is left.
@@ -102,9 +155,11 @@ export component PreviewPane inherits Rectangle {
     // The text takes the keyboard when it shows in the active view, so the
     // arrows, Page Up / Page Down, Ctrl+A and Ctrl+C read it at once. A
     // preview following another view leaves the keyboard there.
-    property <bool> text-ready: root.active && root.showing-text;
+    property <bool> text-ready: !root.sticky && root.active && root.showing-text;
     changed text-ready => { if (root.text-ready) { root.text-focus-armed = true; } }
-    changed text-focus-request => { if (root.showing-text) { root.text-focus-armed = true; } }
+    changed text-focus-request => {
+        if (!root.sticky && root.showing-text) { root.text-focus-armed = true; }
+    }
     init => { root.text-focus-armed = root.text-ready; }
     property <bool> text-focus-armed: false;
     DeferredLineEditFocus {
@@ -261,7 +316,6 @@ export component PreviewPane inherits Rectangle {
     // Another file or page is on its way while the current one stays shown.
     // A read that lasts dims it and says so; a quick one changes nothing.
     property <bool> reading: root.preview.busy && root.preview.state != 0;
-    property <bool> document: root.preview.pages > 0;
     // The followed selection has nothing to preview.
     property <bool> blank: root.preview.state == 4;
 
@@ -276,13 +330,14 @@ export component PreviewPane inherits Rectangle {
         content.height / max(1phx, root.natural-h)));
     // Scale filling the width, for reading a document page.
     property <float> width-fit: content.width / max(1phx, root.natural-w);
-    // Zoom chosen with Ctrl and the wheel, or a double click; 0 fits.
+    // A zoom of 0 fits the picture to the pane.
     property <float> zoom: 0;
     property <bool> zoomed: root.zoom > 0;
     property <float> max-zoom: max(root.fit, 4);
     property <float> scale: root.zoomed ? root.zoom : root.fit;
     property <length> shown-w: root.natural-w * root.scale;
     property <length> shown-h: root.natural-h * root.scale;
+    property <bool> pannable: root.shown-w > content.width || root.shown-h > content.height;
     // Zoom against the file's own pixels, when they are known.
     property <int> zoom-percent: root.preview.pixel-width > 0
         ? round(root.shown-w / 1phx / root.preview.pixel-width * 100) : 0;
@@ -296,54 +351,9 @@ export component PreviewPane inherits Rectangle {
     property <length> top: (content.height - root.shown-h) / 2
         + root.bounded(root.pan-y, root.shown-h, content.height);
 
-    // Another page of the same document keeps the zoom, for reading a page
-    // after the other, and starts at its top, or at its bottom when the
-    // wheel went back to it. Another file fits again (see `shown-file`).
+    // Another page keeps the zoom and starts at the top.
     property <int> shown-page: root.preview.page;
-    property <bool> land-at-bottom: false;
-    changed shown-page => {
-        root.pan-y = root.land-at-bottom ? -100000px : 100000px;
-        root.land-at-bottom = false;
-    }
-
-    // Wheel travel gathered towards a page turn. A touchpad or a free
-    // spinning wheel sends many small steps: a page turns once the travel
-    // reaches a notch, then the wheel rests until the gesture stops.
-    property <length> wheel-travel;
-    property <bool> wheel-resting: false;
-    property <int> wheel-events;
-    property <int> wheel-seen;
-    Timer {
-        interval: 160ms;
-        running: root.wheel-resting;
-        triggered => {
-            if (root.wheel-events == root.wheel-seen) {
-                root.wheel-resting = false;
-                root.wheel-travel = 0px;
-            }
-            root.wheel-seen = root.wheel-events;
-        }
-    }
-
-    function wheel-page(dy: length) {
-        if (root.wheel-resting) {
-            root.wheel-events += 1;
-            return;
-        }
-        if ((dy < 0px && root.wheel-travel > 0px) || (dy > 0px && root.wheel-travel < 0px)) {
-            root.wheel-travel = 0px;
-        }
-        root.wheel-travel += dy;
-        if (abs(root.wheel-travel) < 20px) {
-            return;
-        }
-        let forward = root.wheel-travel < 0px;
-        root.wheel-travel = 0px;
-        root.wheel-resting = true;
-        root.wheel-seen = root.wheel-events;
-        root.land-at-bottom = !forward && root.preview.page > 0;
-        root.turn-page(forward ? 1 : -1);
-    }
+    changed shown-page => { root.pan-y = 100000px; }
 
     function fit-picture() {
         root.zoom = 0;
@@ -360,6 +370,7 @@ export component PreviewPane inherits Rectangle {
     // Zooms by `factor` around the point (`x`, `y`) of the pane, which stays
     // under the pointer.
     function zoom-at(factor: float, x: length, y: length) {
+        if (root.scale <= 0) { return; }
         let next = min(root.max-zoom, max(root.fit, root.scale * factor));
         if (next <= root.fit * 1.001) {
             root.fit-picture();
@@ -386,6 +397,26 @@ export component PreviewPane inherits Rectangle {
     VerticalLayout {
         padding-top: 6px;
         spacing: 8px;
+
+        if root.sticky : HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 6px;
+            spacing: 4px;
+            Text {
+                text: root.preview.title != "" ? root.preview.title : Strings.sticky-preview;
+                color: Theme.foreground;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            NavIconButton {
+                icon: @image-url("../../assets/icons/close.svg");
+                tooltip-text: Strings.sticky-preview-close;
+                clicked => { root.dismiss(); }
+            }
+        }
 
         if !root.compact : HorizontalLayout {
             spacing: 8px;
@@ -417,7 +448,7 @@ export component PreviewPane inherits Rectangle {
         }
 
         // The tools belong to the displayed media and are shared by both preview modes.
-        if root.compact || root.showing-text || root.preview.pages > 1 : HorizontalLayout {
+        if (root.compact && (!root.sticky || !root.blank)) || root.showing-text || root.preview.pages > 1 : HorizontalLayout {
             alignment: root.compact ? stretch : start;
             padding-left: root.compact ? 6px : 0px;
             padding-right: root.compact ? 6px : 0px;
@@ -425,11 +456,13 @@ export component PreviewPane inherits Rectangle {
             if root.preview.pages > 1 : PreviewPager {
                 position: root.preview.page + 1;
                 count: root.preview.pages;
+                editable-page: true;
                 previous-icon: @image-url("../../assets/icons/chevron-up.svg");
                 next-icon: @image-url("../../assets/icons/chevron-down.svg");
                 previous-tip: NavKeys.hint(Strings.preview-prev-page, NavKeys.page-up);
                 next-tip: NavKeys.hint(Strings.preview-next-page, NavKeys.page-down);
                 step(delta) => { root.take-focus(); root.turn-page(delta); }
+                cancel-edit => { root.take-focus(); }
             }
             if root.showing-text : NavIconButton {
                 icon: @image-url("../../assets/icons/search.svg");
@@ -480,7 +513,7 @@ export component PreviewPane inherits Rectangle {
                 icon-color: Theme.accent-background;
                 heading: Strings.preview-none-title;
                 detail: root.preview.blank-detail;
-                hint: Strings.preview-none-hint;
+                hint: root.sticky ? Strings.sticky-preview-hint : Strings.preview-none-hint;
             }
 
             if root.preview.state == 1 : Image {
@@ -492,12 +525,8 @@ export component PreviewPane inherits Rectangle {
                 height: root.shown-h;
             }
 
-            // Ctrl and the wheel zoom around the pointer. A double click
-            // switches between fitting and the picture's own size, or for a
-            // document between the whole page and its width. A zoomed picture
-            // moves by dragging or with the wheel, which goes on to the next
-            // page past the edge of a document page. Fitted, the wheel turns
-            // the pages.
+            // The wheel zooms a PDF page around the pointer. Ctrl+wheel does
+            // the same for pictures. Drag to pan when the content overflows.
             if root.preview.state == 1 : TouchArea {
                 x: 0px;
                 y: 0px;
@@ -505,7 +534,7 @@ export component PreviewPane inherits Rectangle {
                 height: content.height;
                 property <length> start-x;
                 property <length> start-y;
-                mouse-cursor: !root.zoomed ? MouseCursor.default
+                mouse-cursor: !root.pannable ? MouseCursor.default
                     : self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
                 pointer-event(event) => {
                     if (event.kind == PointerEventKind.down) {
@@ -515,7 +544,7 @@ export component PreviewPane inherits Rectangle {
                     }
                 }
                 moved => {
-                    if (self.pressed && root.zoomed) {
+                    if (self.pressed && root.pannable) {
                         root.pan-x = root.bounded(
                             self.start-x + self.mouse-x - self.pressed-x, root.shown-w, content.width);
                         root.pan-y = root.bounded(
@@ -525,7 +554,7 @@ export component PreviewPane inherits Rectangle {
                 double-clicked => {
                     if (root.zoomed) {
                         root.fit-picture();
-                    } else if (root.document && root.width-fit > root.fit * 1.05) {
+                    } else if (root.preview.document && root.width-fit > root.fit * 1.05) {
                         root.zoom = min(root.max-zoom, root.width-fit);
                         root.pan-x = 0px;
                         root.pan-y = 100000px;
@@ -534,7 +563,7 @@ export component PreviewPane inherits Rectangle {
                     }
                 }
                 scroll-event(event) => {
-                    if (event.modifiers.control) {
+                    if (event.modifiers.control || (root.preview.document && event.delta-y != 0px)) {
                         if (event.delta-y > 0) { root.zoom-at(1.25, self.mouse-x, self.mouse-y); }
                         if (event.delta-y < 0) { root.zoom-at(0.8, self.mouse-x, self.mouse-y); }
                         return accept;
@@ -546,15 +575,7 @@ export component PreviewPane inherits Rectangle {
                         let dx = !sideways ? 0px
                             : event.delta-x != 0px ? event.delta-x : event.delta-y;
                         let dy = event.modifiers.shift ? 0px : event.delta-y;
-                        let before = root.top;
                         root.move-by(dx, dy);
-                        if (root.document && dy != 0px && root.top == before) {
-                            root.wheel-page(dy);
-                        }
-                        return accept;
-                    }
-                    if (root.preview.pages > 1 && event.delta-y != 0px) {
-                        root.wheel-page(event.delta-y);
                     }
                     return accept;
                 }
@@ -738,22 +759,51 @@ export component PreviewPane inherits Rectangle {
         }
     }
 
-    // How far a picture is zoomed, against the file's own pixels.
-    if root.zoomed && root.zoom-percent > 0 : Rectangle {
-        x: content.x + content.width - self.width - 10px;
+    if root.preview.state == 1 : Rectangle {
+        x: content.x + max(0px, content.width - self.width - 10px);
         y: content.y + content.height - self.height - 10px;
-        width: zoom-label.preferred-width + 16px;
-        height: 24px;
+        width: zoom-tools.preferred-width;
+        height: zoom-tools.preferred-height;
         border-radius: 5px;
         background: Theme.surface.with-alpha(0.92);
         border-width: 1px;
         border-color: Theme.border;
-        zoom-label := Text {
-            x: 8px;
-            y: (parent.height - self.height) / 2;
-            text: root.zoom-percent + Strings.preview-percent-sign;
-            font-size: 11px;
-            color: Theme.foreground;
+        TouchArea {}
+        zoom-tools := HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+            NavIconButton {
+                width: 28px;
+                icon: @image-url("../../assets/icons/minus.svg");
+                tooltip-text: Strings.preview-zoom-out;
+                enabled: root.zoomed;
+                clicked => {
+                    root.zoom-at(0.8, content.width / 2, content.height / 2);
+                }
+            }
+            NavIconButton {
+                width: 28px;
+                icon: @image-url("../../assets/icons/fit.svg");
+                tooltip-text: Strings.preview-fit;
+                clicked => { root.fit-picture(); }
+            }
+            NavIconButton {
+                width: 28px;
+                icon: @image-url("../../assets/icons/plus.svg");
+                tooltip-text: Strings.preview-zoom-in;
+                enabled: root.scale < root.max-zoom;
+                clicked => {
+                    root.zoom-at(1.25, content.width / 2, content.height / 2);
+                }
+            }
+            if root.zoom-percent > 0 && content.width >= 180px : Text {
+                text: root.zoom-percent + Strings.preview-percent-sign;
+                font-size: 11px;
+                color: Theme.foreground;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                min-width: 40px;
+            }
         }
     }
 }

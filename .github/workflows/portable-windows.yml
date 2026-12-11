@@ -14,13 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 34973159ea30c727acad2e7d2aff38f565130395
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --bin favnyr --locked
       - uses: actions/upload-artifact@v6
         with:
-          name: favnyr-windows-x86_64-3497315
+          name: favnyr-windows-x86_64
           path: target/release/favnyr.exe
           if-no-files-found: error

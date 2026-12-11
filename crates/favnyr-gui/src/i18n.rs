@@ -361,11 +361,18 @@ fn apply_global(strings: Strings<'_>, c: &HashMap<String, String>) {
     strings.set_ctx_open_new_pane(g("ctx_open_new_pane"));
     strings.set_ctx_open_preview(g("ctx_open_preview"));
     strings.set_preview_here(g("preview_here"));
+    strings.set_sticky_preview(g("sticky_preview"));
+    strings.set_sticky_preview_close(g("sticky_preview_close"));
+    strings.set_sticky_preview_hint(g("sticky_preview_hint"));
     strings.set_preview_workspace(g("preview_workspace"));
     strings.set_preview_show_in_folder(g("preview_show_in_folder"));
     strings.set_preview_loading(g("preview_loading"));
     strings.set_preview_prev_page(g("preview_prev_page"));
     strings.set_preview_next_page(g("preview_next_page"));
+    strings.set_preview_page_number(g("preview_page_number"));
+    strings.set_preview_zoom_in(g("preview_zoom_in"));
+    strings.set_preview_zoom_out(g("preview_zoom_out"));
+    strings.set_preview_fit(g("preview_fit"));
     strings.set_preview_percent_sign(g("preview_percent_sign"));
     strings.set_preview_wrap(g("preview_wrap"));
     strings.set_preview_find_hint(g("preview_find_hint"));
@@ -1176,6 +1183,9 @@ mod tests {
                 "manual_leave_confirm",
                 "ctx_open_preview",
                 "preview_here",
+                "sticky_preview",
+                "sticky_preview_close",
+                "sticky_preview_hint",
                 "preview_workspace",
                 "preview_show_in_folder",
                 "preview_loading",
@@ -1190,6 +1200,10 @@ mod tests {
                 "preview_online_only",
                 "preview_prev_page",
                 "preview_next_page",
+                "preview_page_number",
+                "preview_zoom_in",
+                "preview_zoom_out",
+                "preview_fit",
                 "preview_duration",
                 "preview_percent_sign",
                 "preview_wrap",
