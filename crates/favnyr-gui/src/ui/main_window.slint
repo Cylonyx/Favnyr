@@ -611,7 +611,7 @@ export component MainWindow inherits Window {
         || root.ow-menu-open || root.new-menu-open || root.mark-menu-open
         || root.ow-popup-open || root.ow-picker-open || root.archive-open
         || root.delete-warning-open || root.open-many-open || root.manual-leave-open
-        || root.group-menu-open || root.group-choices-open || root.group-editor-open;
+        || root.group-menu-open || root.group-choices-open || root.group-editor-open || root.tab-rename-open;
     property <bool> any-overlay-open: root.popup-overlay-open || root.file-drag-active;
     // One of those appearing in the middle of a gesture ends it, rather than
     // leaving it drawn on screen with no way to finish it.
@@ -730,6 +730,17 @@ export component MainWindow inherits Window {
     callback tab-clicked(int, int);
     callback tab-wheel-selected(int);
     callback tab-context-selection(int, int) -> int;
+    callback tab-rename-begin();
+    pure callback tab-rename-valid(string) -> bool;
+    callback tab-rename-submit(string);
+    in-out property <bool> tab-rename-open;
+    in-out property <string> tab-rename-title;
+    property <bool> tab-rename-focus-armed;
+    changed tab-rename-open => { root.tab-rename-focus-armed = root.tab-rename-open; }
+    function close-tab-rename() {
+        root.tab-rename-open = false;
+        key-scope.focus();
+    }
     in property <[TabBarState]> tab-bars;
     pure callback tab-drop-gap(int, length, bool) -> TabDropGap;
     in property <bool> external-tab-legacy: false;
@@ -1560,6 +1571,7 @@ export component MainWindow inherits Window {
             if (root.paste-conflict-open) { root.paste-conflict-focus-armed = true; }
             else if (root.archive-open) { root.archive-focus-armed = true; }
             else if (root.rename-popup-open) { root.rename-focus-armed = true; }
+            else if (root.tab-rename-open) { root.tab-rename-focus-armed = true; }
             else if (root.create-popup-open) { root.create-focus-armed = true; }
             else if (root.delete-warning-open) { root.delete-focus-armed = true; }
             else if (root.manual-leave-open) { root.manual-leave-focus-armed = true; }
@@ -2763,6 +2775,7 @@ export component MainWindow inherits Window {
                 // A submenu is peeled off first: Escape closes what it
                 // opened, not everything at once. Same route as the left
                 // arrow, so the keyboard lands back on the parent row.
+                if (root.tab-rename-open) { root.close-tab-rename(); return accept; }
                 if (root.group-editor-open) { root.group-editor-open = false; return accept; }
                 if (root.ctx-sub-open) { root.leave-submenu(); return accept; }
                 if (root.group-menu-open) { root.close-ctx-menus(); return accept; }
@@ -5311,7 +5324,7 @@ export component MainWindow inherits Window {
             x: Flyout.pinned-x(root.tab-menu-x, self.width, root.width);
             y: Flyout.pinned-y(root.tab-menu-y, self.height, root.height);
             width: 260px;
-            height: root.tab-menu-selection-count > 1 ? 60px : 148px;
+            height: root.tab-menu-selection-count > 1 ? 60px : 174px;
             background: Theme.background;
             border-radius: Tokens.radius-overlay;
             border-width: 1px;
@@ -5328,6 +5341,14 @@ export component MainWindow inherits Window {
                     clicked => {
                         root.tab-menu-open = false;
                         root.duplicate-tab(root.tab-menu-panel, root.tab-menu-tab);
+                    }
+                }
+                if root.tab-menu-selection-count <= 1 : MenuItem {
+                    nav-level: 1;
+                    label: Strings.tab-rename;
+                    clicked => {
+                        root.close-ctx-menus();
+                        root.tab-rename-begin();
                     }
                 }
                 // A preview tab's file entries take the place of the folder
@@ -5496,6 +5517,79 @@ export component MainWindow inherits Window {
                 if (root.group-editor-submit(root.group-editor-name, root.group-editor-color)) {
                     root.group-editor-open = false;
                     key-scope.focus();
+                }
+            }
+        }
+        if root.tab-rename-open : ModalBackdrop { }
+        if root.tab-rename-open : tab-rename-dialog := Rectangle {
+            width: min(420px, root.width - 24px);
+            height: 136px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.background;
+            border-radius: Tokens.radius-overlay;
+            border-width: 1px;
+            border-color: Theme.border;
+            property <bool> valid: root.tab-rename-valid(root.tab-rename-title);
+            function submit() {
+                if (self.valid && !root.exit-warning-open) {
+                    root.tab-rename-submit(root.tab-rename-title);
+                    root.close-tab-rename();
+                }
+            }
+            DeferredLineEditFocus {
+                armed <=> root.tab-rename-focus-armed;
+                blocked: root.exit-warning-open;
+                apply-focus => { tab-name-edit.focus(); tab-name-edit.select-all(); }
+            }
+            FocusScope {
+                key-pressed(e) => {
+                    if (root.exit-warning-open) { return reject; }
+                    if (e.text == Key.Escape) { root.close-tab-rename(); return accept; }
+                    if (e.text == Key.Tab || e.text == Key.Backtab) {
+                        let back = e.modifiers.shift || e.text == Key.Backtab;
+                        if (tab-name-edit.has-focus) {
+                            if (back && tab-rename-dialog.valid) { tab-name-confirm.focus(); }
+                            else { tab-name-cancel.focus(); }
+                        } else if (tab-name-cancel.has-focus) {
+                            if (back || !tab-rename-dialog.valid) { tab-name-edit.focus(); }
+                            else { tab-name-confirm.focus(); }
+                        } else {
+                            if (back) { tab-name-cancel.focus(); }
+                            else { tab-name-edit.focus(); }
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 10px;
+                    Text {
+                        text: Strings.tab-rename;
+                        color: Theme.foreground;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    tab-name-edit := EditLineEdit {
+                        text <=> root.tab-rename-title;
+                        placeholder-text: Strings.create-placeholder;
+                        accepted(t) => { tab-rename-dialog.submit(); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        tab-name-cancel := Button {
+                            text: Strings.btn-cancel;
+                            clicked => { root.close-tab-rename(); }
+                        }
+                        tab-name-confirm := Button {
+                            text: Strings.rename-confirm;
+                            primary: true;
+                            enabled: tab-rename-dialog.valid;
+                            clicked => { tab-rename-dialog.submit(); }
+                        }
+                    }
                 }
             }
         }

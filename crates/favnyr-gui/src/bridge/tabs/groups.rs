@@ -3,7 +3,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use favnyr_core::{annotations::MAX_COLOR_SLOT, tab_groups::GroupError};
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{BookId, TabBook, TabId};
 use crate::bridge::{
@@ -52,6 +52,17 @@ impl Context {
 pub(super) struct State {
     context: RefCell<Option<Context>>,
     editor: RefCell<Option<Context>>,
+}
+
+impl State {
+    pub(super) fn context_tab(&self) -> Option<TabId> {
+        let context = self.context.borrow();
+        let context = context.as_ref()?;
+        match context.tabs.as_slice() {
+            [id] if context.group.is_none() => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 /// What a context menu acts on, frozen when it opens.
@@ -142,20 +153,7 @@ pub(super) fn publish(window: &MainWindow, state: &AppState, panel: usize) {
             window.set_active_ext_filter_on(false);
         }
     }
-    let panels = state.panels.borrow();
-    let Some(panel_state) = panels.get(panel) else {
-        return;
-    };
-    panel_state.tab_presentation.update(
-        &panel_state.tabs,
-        panel_state.tab_bar_mode,
-        &state.annotations.borrow(),
-    );
-    let next = panel_state.tab_presentation.state(&panel_state.tabs);
-    let model = window.get_tab_bars();
-    if model.row_data(panel).as_ref() != Some(&next) {
-        model.set_row_data(panel, next);
-    }
+    super::projection::publish(window, state, panel);
 }
 
 fn error_key(error: GroupError) -> &'static str {

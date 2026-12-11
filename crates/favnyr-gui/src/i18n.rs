@@ -338,6 +338,7 @@ fn apply_global(strings: Strings<'_>, c: &HashMap<String, String>) {
     strings.set_tab_group_open_title(g("tab_group_open_title"));
     strings.set_tab_group_open_hint(g("tab_group_open_hint"));
     strings.set_tab_duplicate(g("tab_duplicate"));
+    strings.set_tab_rename(g("tab_rename"));
     strings.set_tab_group_menu(g("tab_group_menu"));
     strings.set_tab_drag_join(g("tab_drag_join"));
     strings.set_tab_group_new(g("tab_group_new"));
@@ -1268,6 +1269,7 @@ mod tests {
                 "settings_registered_types_label",
                 "settings_registered_types_hint",
                 "new_documents_changed",
+                "tab_rename",
                 "tab_group_delete",
                 "tab_group_delete_confirm",
                 "settings_tab_about",
