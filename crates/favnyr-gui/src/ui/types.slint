@@ -51,7 +51,7 @@ export struct TabBarState {
     preview: bool,
 }
 
-// What a preview tab shows. Kept in a model of its own, parallel to the
+// What a preview shows. Kept in a model of its own, parallel to the
 // views, so replacing a rendered image never rewrites a `PanelView` and the
 // row repeater that reads it.
 export struct PreviewView {
@@ -69,6 +69,8 @@ export struct PreviewView {
     text: string,
     // Why there is nothing to show, already translated.
     message: string,
+    // True for a rendered PDF, including when its page count is unavailable.
+    document: bool,
     // Page shown, counted from 0, and pages of a document (0 when unknown
     // or not a document).
     page: int,
@@ -497,6 +499,7 @@ export struct PanelView {
     columns-menu: [ColumnInfo],
     // Arrangement and content previews are independent preferences.
     preview-mode: bool,
+    sticky-preview: bool,
     grid-mode: bool,
     grid-zoom: int,
     // Total width of VISIBLE columns (px) — computed by the bridge

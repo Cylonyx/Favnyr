@@ -1130,6 +1130,7 @@ export component MainWindow inherits Window {
     // preview from inside it, else reuses the one on screen), 4 in the
     // workspace preview window.
     callback action-preview(int);
+    callback toggle-sticky-preview(int /*panel*/);
     // Buttons of a preview, for the view that shows it.
     callback preview-open(int /*panel, -1 for the workspace preview*/);
     callback preview-show-in-folder(int /*panel*/);
@@ -3408,6 +3409,7 @@ export component MainWindow inherits Window {
                     preview-turn(delta) => { root.preview-turn(idx, delta); }
                     preview-step(delta) => { root.preview-step(idx, delta); }
                     preview-detach => { root.preview-detach(idx); }
+                    toggle-sticky-preview => { root.toggle-sticky-preview(idx); }
                     preview-find-request: idx == root.preview-find-panel ? root.preview-find-serial : 0;
                     list-keyboard: key-scope.has-focus;
                     preview-text-focus-request: idx == root.preview-text-panel ? root.preview-text-serial : 0;
@@ -4459,6 +4461,14 @@ export component MainWindow inherits Window {
             y: Flyout.pinned-y(root.display-menu-y, self.height, root.height);
             grid: root.panels[root.display-menu-panel].grid-mode;
             previews: root.panels[root.display-menu-panel].preview-mode;
+            sticky-preview: root.panels[root.display-menu-panel].sticky-preview;
+            listing: root.display-menu-panel < root.tab-bars.length
+                && !root.tab-bars[root.display-menu-panel].group-page
+                && !root.tab-bars[root.display-menu-panel].preview;
+            toggle-sticky-preview => {
+                root.display-menu-open = false;
+                root.toggle-sticky-preview(root.display-menu-panel);
+            }
             arrangement(grid) => {
                 root.display-menu-open = false;
                 root.set-item-arrangement(root.display-menu-panel, grid);
@@ -5002,7 +5012,7 @@ export component MainWindow inherits Window {
             x: Flyout.cascade-x(root.folder-menu-at, self.width, root.width);
             y: Flyout.cascade-y(root.folder-menu-at, self.height, root.height);
             width: root.folder-menu-reveal ? 340px : (root.folder-menu-preview ? 240px : 200px);
-            height: root.folder-menu-preview ? 112px : 60px;
+            height: root.folder-menu-preview ? 138px : 60px;
             background: Theme.background;
             border-radius: Tokens.radius-overlay;
             border-width: 1px;
@@ -5024,6 +5034,16 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.ctx-close();
                             root.action-preview(0);
+                        }
+                    }
+                    if root.folder-menu-preview : MenuItem {
+                        nav-level: root.ctx-folder-nav-level;
+                        label: root.active-panel-idx >= 0 && root.active-panel-idx < root.panels.length
+                            && root.panels[root.active-panel-idx].sticky-preview
+                            ? Strings.sticky-preview-close : Strings.sticky-preview;
+                        clicked => {
+                            root.ctx-close();
+                            root.toggle-sticky-preview(root.active-panel-idx);
                         }
                     }
                     MenuItem {

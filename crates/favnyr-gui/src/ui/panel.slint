@@ -116,6 +116,7 @@ export component PanelComponent inherits Rectangle {
     callback preview-turn(int);
     callback preview-step(int);
     callback preview-detach();
+    callback toggle-sticky-preview();
     // Requests for the text of the preview: search it, take the keyboard.
     in property <int> preview-find-request;
     in property <int> preview-text-focus-request;
@@ -1820,11 +1821,22 @@ export component PanelComponent inherits Rectangle {
         // ===== Flickable wrapper: headers + list scroll TOGETHER horizontally =====
         // If the sum of column widths exceeds the available width,
         // a custom scrollbar appears at the bottom of the panel (see below).
-        Rectangle {
+        body := Rectangle {
             vertical-stretch: 1;
             preferred-width: 0px;
             min-width: 0px;
             max-width: 99999px;
+            property <bool> show-sticky: !root.no-listing && root.view.sticky-preview;
+            // The divider stays at the same share of the body when the view
+            // resizes. The minimums scale down when space is tight.
+            property <float> preview-share: 0.36;
+            property <length> min-preview-width: min(168px, self.width * 0.35);
+            property <length> min-listing-width: min(220px, self.width * 0.55);
+            property <length> preview-width: self.show-sticky
+                ? clamp(self.width * self.preview-share,
+                    self.min-preview-width, self.width - self.min-listing-width)
+                : 0px;
+            property <length> listing-width: self.width - self.preview-width;
 
             // Actual row width: left gutter (`gutter-content`) +
             // visible columns (`content-width`) + right padding. It must
@@ -1834,12 +1846,12 @@ export component PanelComponent inherits Rectangle {
                 root.view.content-width + Tokens.gutter-content + 8px;
             // A 6px threshold absorbs residual rounding and spacing to
             // avoid a scrollbar almost as wide as the viewport.
-            property <bool> needs-hscroll: !root.no-listing && !root.view.grid-mode && total-col-w > self.width + 6px;
+            property <bool> needs-hscroll: !root.no-listing && !root.view.grid-mode && total-col-w > self.listing-width + 6px;
 
             flickable := Flickable {
                 x: 0;
                 y: 0;
-                width: parent.width;
+                width: body.listing-width;
                 height: parent.height - (parent.needs-hscroll ? root.scrollbar-strip : 0px);
                 content-width: root.no-listing || root.view.grid-mode ? self.width : max(self.width, parent.total-col-w);
                 content-height: self.height;
@@ -2813,7 +2825,7 @@ export component PanelComponent inherits Rectangle {
                 horizontal: true;
                 x: 0px;
                 y: parent.height - self.height;
-                width: parent.width;
+                width: body.listing-width;
                 height: root.scrollbar-strip;
                 extent: flickable.content-width;
                 page: flickable.width;
@@ -2831,7 +2843,7 @@ export component PanelComponent inherits Rectangle {
             // `rb-min-vy`: the extent and page given here yield that bound.
             if !root.no-listing && root.rb-min-vy < 0px : ScrollHandle {
                 horizontal: false;
-                x: parent.width - self.width;
+                x: body.listing-width - self.width;
                 // Below the header band, whatever its height: in manual order
                 // it carries a pill above the column titles and is taller.
                 y: root.header-height + root.header-gap;
@@ -2847,15 +2859,14 @@ export component PanelComponent inherits Rectangle {
                 }
             }
 
-            // ===== Preview of a file =====
-            // Declared last so it lies above the headers, the rows and their
-            // touch area: the pointer reaches the preview, never a hidden row.
-            if root.preview-page : PreviewPane {
-                x: 0px;
+            if root.preview-page || body.show-sticky : PreviewPane {
+                x: body.show-sticky ? body.listing-width : 0px;
                 y: 0px;
-                width: parent.width;
+                width: body.show-sticky ? body.preview-width : parent.width;
                 height: parent.height;
                 preview: root.preview;
+                compact: body.show-sticky;
+                sticky: body.show-sticky;
                 open-file => { root.preview-open(); }
                 show-in-folder => { root.preview-show-in-folder(); }
                 take-focus => { root.click-off-tabs(); }
@@ -2869,8 +2880,35 @@ export component PanelComponent inherits Rectangle {
                 text-focused => { root.leave-tab-selection(); }
                 // Resolved like a key typed in the filter field.
                 app-key(event) => { return root.filter-key(event); }
-                leave => { root.preview-leave(); }
+                leave => {
+                    if (body.show-sticky) {
+                        root.click-off-tabs();
+                    } else {
+                        root.preview-leave();
+                    }
+                }
+                dismiss => {
+                    root.click-off-tabs();
+                    root.toggle-sticky-preview();
+                }
                 find(query, from, forward) => { return root.preview-find(query, from, forward); }
+            }
+            if body.show-sticky : Rectangle {
+                x: body.listing-width;
+                width: 1px;
+                height: parent.height;
+                background: Tokens.hairline;
+            }
+            if body.show-sticky : PanelSplitterAbs {
+                x: body.listing-width;
+                width: 8px;
+                height: parent.height;
+                vertical: true;
+                dragged(ax, _) => {
+                    let width = body.absolute-position.x + body.width - ax;
+                    body.preview-share = clamp(width / max(1px, body.width), 0.15, 0.65);
+                }
+                equalize => { body.preview-share = 0.36; }
             }
         } // closes the wrapper Rectangle (Flickable + scrollbars)
 

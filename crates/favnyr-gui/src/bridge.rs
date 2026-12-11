@@ -315,6 +315,7 @@ impl Default for SortState {
 /// each navigation.
 struct Panel {
     tabs: TabBook,
+    sticky_preview: RefCell<Option<preview::Sticky>>,
     tab_presentation: tabs::projection::Presentation,
     rows_model: Rc<VecModel<FileRow>>,
     /// Virtualized window over `rows_model`. The filter follows the
@@ -444,6 +445,7 @@ impl Panel {
         let (rows_model, rendered_rows_model) = new_row_models();
         Self {
             tabs,
+            sticky_preview: RefCell::new(None),
             tab_presentation: Default::default(),
             rows_model,
             rendered_rows_model,
@@ -15346,6 +15348,9 @@ fn update_panels_ui(window: &MainWindow, state: &AppState) {
     let panels = state.panels.borrow();
     let lang = state.config.borrow().language;
     let prefix = i18n::tr(lang, "panel_prefix");
+    for panel in panels.iter() {
+        preview::sync_sticky(state, panel, lang);
+    }
     let geom = current_geom(state);
     let rects = panel_rects(&geom, panels.len());
     // View footers DECOUPLED from `PanelView`: accumulated separately and pushed into
@@ -15449,6 +15454,7 @@ fn update_panels_ui(window: &MainWindow, state: &AppState) {
                         .collect::<Vec<_>>(),
                 )),
                 preview_mode: tab.preview,
+                sticky_preview: p.sticky_preview.borrow().is_some(),
                 grid_mode: tab.item_arrangement == ItemArrangement::Grid,
                 grid_zoom: tab.grid_zoom.unwrap_or(GRID_DEFAULT_ZOOM),
                 content_width: content_w,
@@ -15489,8 +15495,8 @@ fn update_panels_ui(window: &MainWindow, state: &AppState) {
         .iter()
         .map(|p| p.tab_presentation.state(&p.tabs))
         .collect();
-    let previews: Vec<PreviewView> = panels.iter().map(|p| preview::view_of(state, p)).collect();
     preview::track(window, state, &panels);
+    let previews: Vec<PreviewView> = panels.iter().map(|p| preview::view_of(state, p)).collect();
     drop(panels);
     let existing_bars = window.get_tab_bars();
     if existing_bars.row_count() == tab_bars.len() {

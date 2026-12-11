@@ -1145,8 +1145,8 @@ fn item_context_flyouts_close_on_pointer_leave_without_a_timer() {
 
             hover(row_x, 207.);
             hover(flyout_x, 207.);
-            hover(flyout_x, 285.);
-            let position = LogicalPosition::new(flyout_x, 285.);
+            hover(flyout_x, 311.);
+            let position = LogicalPosition::new(flyout_x, 311.);
             let button = PointerEventButton::Left;
             ui.window()
                 .dispatch_event(WindowEvent::PointerPressed { position, button });
@@ -1173,6 +1173,7 @@ fn workspace_preview_exposes_document_page_controls() {
         ui.on_turn_page(move |delta| last_turn.set(delta));
         ui.set_preview(crate::PreviewView {
             state: 1,
+            document: true,
             page: 6,
             pages: 8,
             ..Default::default()
@@ -1180,6 +1181,16 @@ fn workspace_preview_exposes_document_page_controls() {
         ui.show().unwrap();
         for width in [320., 740.] {
             ui.window().set_size(slint::LogicalSize::new(width, 300.));
+            ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(width / 2., 150.),
+                delta_x: 0.,
+                delta_y: -120.,
+            });
+            assert_eq!(
+                turn.replace(0),
+                0,
+                "the PDF wheel must leave the page unchanged"
+            );
             let position = LogicalPosition::new(20., 20.);
             let button = PointerEventButton::Left;
             ui.window()
@@ -1206,6 +1217,7 @@ fn workspace_preview_exposes_document_page_controls() {
             }
             ui.set_preview(crate::PreviewView {
                 state: 1,
+                document: true,
                 page: 6,
                 pages: 8,
                 ..Default::default()

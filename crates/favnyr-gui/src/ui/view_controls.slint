@@ -72,9 +72,12 @@ export component ViewNavigation inherits Rectangle {
 export component ViewDisplayMenu inherits Rectangle {
     in property <bool> grid;
     in property <bool> previews;
+    in property <bool> sticky-preview;
+    in property <bool> listing;
     callback arrangement(bool);
     callback preview(bool);
-    width: 224px; height: 164px;
+    callback toggle-sticky-preview();
+    width: 224px; height: root.listing ? 202px : 164px;
     background: Theme.background;
     border-radius: Tokens.radius-overlay;
     border-width: 1px; border-color: Theme.border;
@@ -104,6 +107,12 @@ export component ViewDisplayMenu inherits Rectangle {
             icon: @image-url("../../assets/icons/image.svg");
             label: Strings.settings-view-mode-previews; selected: root.previews;
             clicked => { root.preview(true); }
+        }
+        if root.listing : Rectangle { height: 1px; background: Tokens.hairline; }
+        if root.listing : TabBarMenuItem {
+            icon: @image-url("../../assets/icons/eye.svg");
+            label: Strings.sticky-preview; selected: root.sticky-preview;
+            clicked => { root.toggle-sticky-preview(); }
         }
     }
 }
