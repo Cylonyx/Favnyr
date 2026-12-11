@@ -832,6 +832,7 @@ picker_favorites_empty = "Haz clic derecho en una carpeta para añadirla aquí."
 
 
 [shortcut_action]
+"sticky-preview" = "Vista previa anclada"
 "workspace-preview" = "Vista previa del espacio de trabajo"
 "tab-bar-toggle" = "Mostrar u ocultar la barra de pestañas"
 "cursor-up" = "Mover selección arriba"

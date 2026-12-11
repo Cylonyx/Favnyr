@@ -15838,6 +15838,7 @@ fn push_menu_shortcuts(window: &MainWindow, state: &AppState) {
         open_workspaces: d("open-workspaces"),
         manual_order: d("toggle-manual-order"),
         preview: d("preview"),
+        sticky_preview: d("sticky-preview"),
         workspace_preview: d("workspace-preview"),
     });
     let nav_keys = window.global::<NavKeys>();
@@ -19990,6 +19991,72 @@ mod tests {
                 assert_eq!(activations.get(), 6);
                 window.hide().unwrap();
             }
+        });
+    }
+
+    #[test]
+    fn sticky_preview_shortcut_starts_unassigned_and_toggles_the_active_view() {
+        use slint::platform::{Key, WindowEvent};
+
+        crate::test_support::run(|| {
+            let config = Config {
+                language: Lang::En,
+                ..Config::default()
+            };
+            let state = AppState::new_at(config, PathBuf::from("folder"), 0);
+            let window = MainWindow::new().unwrap();
+            preview::install(&window, &state);
+            update_panels_ui(&window, &state);
+            push_shortcuts_ui(&window, &state);
+
+            let file_ops = window
+                .get_shortcut_groups()
+                .iter()
+                .find(|group| group.name == "File operations")
+                .unwrap();
+            let shortcut = file_ops
+                .rows
+                .iter()
+                .find(|row| row.action_id == "sticky-preview")
+                .unwrap();
+            assert_eq!(shortcut.name, "Sticky preview");
+            assert!(!shortcut.assigned);
+
+            let keys = state.clone();
+            window.on_match_action(move |key, control, alt, shift, _| {
+                Chord::from_event(&key, control, alt, shift)
+                    .and_then(|chord| keys.keymap.borrow().action_for(&chord))
+                    .unwrap_or("")
+                    .into()
+            });
+            window.show().unwrap();
+            let press = || {
+                let text: SharedString = Key::F8.into();
+                window
+                    .window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                window
+                    .window()
+                    .dispatch_event(WindowEvent::KeyReleased { text });
+            };
+            let is_open = || window.get_panels().row_data(0).unwrap().sticky_preview;
+
+            press();
+            assert!(!is_open());
+            state
+                .config
+                .borrow_mut()
+                .shortcut_overrides
+                .insert("sticky-preview".into(), "F8".into());
+            state.rebuild_keymap();
+            push_shortcuts_ui(&window, &state);
+            assert_eq!(window.get_menu_shortcuts().sticky_preview, "F8");
+
+            press();
+            assert!(is_open());
+            press();
+            assert!(!is_open());
+            window.hide().unwrap();
         });
     }
 

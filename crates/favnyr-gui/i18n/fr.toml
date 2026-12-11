@@ -832,6 +832,7 @@ picker_favorites_empty = "Clic droit sur un dossier pour l’ajouter ici."
 
 
 [shortcut_action]
+"sticky-preview" = "Aperçu ancré"
 "workspace-preview" = "Aperçu de l’espace de travail"
 "tab-bar-toggle" = "Afficher ou masquer la barre d’onglets"
 "cursor-up" = "Déplacer la sélection vers le haut"

@@ -870,6 +870,7 @@ picker_favorites_empty = "Clique com o botão direito numa pasta para a guardar 
 
 
 [shortcut_action]
+"sticky-preview" = "Pré-visualização fixa"
 "workspace-preview" = "Pré-visualização do espaço de trabalho"
 "tab-bar-toggle" = "Mostrar ou ocultar a barra de separadores"
 "cursor-up" = "Mover a seleção para cima"

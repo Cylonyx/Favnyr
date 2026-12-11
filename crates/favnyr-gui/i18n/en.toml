@@ -832,6 +832,7 @@ picker_favorites_empty = "Right-click a folder to save it here."
 
 
 [shortcut_action]
+"sticky-preview" = "Sticky preview"
 "workspace-preview" = "Workspace preview"
 "tab-bar-toggle" = "Show or hide tab bar"
 "cursor-up" = "Move selection up"

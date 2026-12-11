@@ -832,6 +832,7 @@ picker_favorites_empty = "Rechtsklick auf einen Ordner, um ihn hier hinzuzufüge
 
 
 [shortcut_action]
+"sticky-preview" = "Angedockte Vorschau"
 "workspace-preview" = "Arbeitsbereichsvorschau"
 "tab-bar-toggle" = "Tableiste ein- oder ausblenden"
 "cursor-up" = "Auswahl nach oben verschieben"

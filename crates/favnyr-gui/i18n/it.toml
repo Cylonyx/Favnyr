@@ -832,6 +832,7 @@ picker_favorites_empty = "Fai clic destro su una cartella per aggiungerla qui."
 
 
 [shortcut_action]
+"sticky-preview" = "Anteprima ancorata"
 "workspace-preview" = "Anteprima dell’area di lavoro"
 "tab-bar-toggle" = "Mostra o nascondi la barra delle schede"
 "cursor-up" = "Sposta selezione su"

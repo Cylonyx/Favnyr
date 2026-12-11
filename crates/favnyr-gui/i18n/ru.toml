@@ -855,6 +855,7 @@ picker_favorites_empty = "Нажмите правой кнопкой на пап
 
 
 [shortcut_action]
+"sticky-preview" = "Закреплённый предпросмотр"
 "workspace-preview" = "Предпросмотр рабочего пространства"
 "tab-bar-toggle" = "Показать или скрыть панель вкладок"
 "cursor-up" = "Переместить выделение вверх"

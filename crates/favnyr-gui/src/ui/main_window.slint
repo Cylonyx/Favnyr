@@ -2536,6 +2536,7 @@ export component MainWindow inherits Window {
         // Space on a file: its preview. The bridge reuses a preview already
         // on screen, otherwise opens one in this view (3 = the shortcut).
         if (id == "preview") { root.action-preview(3); return; }
+        if (id == "sticky-preview") { root.toggle-sticky-preview(root.active-panel-idx); return; }
         // Cursor navigation (keyboard)
         if (id == "cursor-up") { root.move-cursor(0, false); return; }
         if (id == "cursor-left") { root.move-cursor(4, false); return; }
@@ -5041,6 +5042,7 @@ export component MainWindow inherits Window {
                         label: root.active-panel-idx >= 0 && root.active-panel-idx < root.panels.length
                             && root.panels[root.active-panel-idx].sticky-preview
                             ? Strings.sticky-preview-close : Strings.sticky-preview;
+                        shortcut: root.menu-shortcuts.sticky-preview;
                         clicked => {
                             root.ctx-close();
                             root.toggle-sticky-preview(root.active-panel-idx);

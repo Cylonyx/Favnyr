@@ -855,6 +855,7 @@ picker_favorites_empty = "フォルダーを右クリックして、ここに追
 
 
 [shortcut_action]
+"sticky-preview" = "固定プレビュー"
 "workspace-preview" = "ワークスペースのプレビュー"
 "tab-bar-toggle" = "タブバーの表示を切り替え"
 "cursor-up" = "選択を上に移動"

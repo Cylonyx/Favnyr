@@ -860,6 +860,7 @@ picker_favorites_empty = "右键单击文件夹即可将其添加到此处。"
 
 
 [shortcut_action]
+"sticky-preview" = "固定预览"
 "workspace-preview" = "工作区预览"
 "tab-bar-toggle" = "显示或隐藏标签栏"
 "cursor-up" = "向上移动选择"

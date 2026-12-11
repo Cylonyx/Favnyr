@@ -218,6 +218,11 @@ pub const ACTIONS: &[ActionDef] = &[
         default: "Space",
     },
     ActionDef {
+        id: "sticky-preview",
+        group: ActionGroup::FileOps,
+        default: "",
+    },
+    ActionDef {
         id: "workspace-preview",
         group: ActionGroup::FileOps,
         default: "Ctrl+Space",
