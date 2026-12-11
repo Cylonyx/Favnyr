@@ -13,7 +13,11 @@
 use std::path::Path;
 
 use favnyr_core::thumbnail::{Thumbnail, from_encoded};
-use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+use windows::Data::Pdf::{PdfDocument, PdfPage, PdfPageRenderOptions};
+use windows::Graphics::Imaging::{
+    BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapPixelFormat, BitmapTransform,
+    ColorManagementMode, ExifOrientationMode,
+};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
 use windows::Win32::Foundation::SIZE;
@@ -72,8 +76,8 @@ pub fn pdf_thumbnail(path: &Path, max_px: u32) -> Option<Thumbnail> {
     pdf_page(path, 0, max_px).map(|(thumbnail, _)| thumbnail)
 }
 
-/// Renders page `index` of a PDF, counted from 0, in memory (PNG/BMP) then
-/// decodes it (`image`). Returns the page with the document's page count.
+/// Renders page `index` of a PDF, counted from 0, in memory and returns it
+/// with the document's page count.
 /// `None` for a page past the end, as for any other failure.
 pub fn pdf_page(path: &Path, index: u32, max_px: u32) -> Option<(Thumbnail, u32)> {
     if !path.is_file() {
@@ -93,23 +97,80 @@ pub fn pdf_page(path: &Path, index: u32, max_px: u32) -> Option<(Thumbnail, u32)
             return None;
         }
         let page = doc.GetPage(index).ok()?;
-        let stream = InMemoryRandomAccessStream::new().ok()?;
-        let opts = PdfPageRenderOptions::new().ok()?;
-        let _ = opts.SetDestinationWidth(max_px);
-        page.RenderWithOptionsToStreamAsync(&stream, &opts)
-            .ok()?
-            .join()
-            .ok()?;
-        // Reads the stream's bytes (encoded image) → decoded via `image` (core).
-        let size = stream.Size().ok()?;
-        if size == 0 {
-            return None;
-        }
-        let input = stream.GetInputStreamAt(0).ok()?;
-        let reader = DataReader::CreateDataReader(&input).ok()?;
-        reader.LoadAsync(size as u32).ok()?.join().ok()?;
-        let mut buf = vec![0u8; size as usize];
-        reader.ReadBytes(&mut buf).ok()?;
-        from_encoded(&buf, max_px).map(|thumbnail| (thumbnail, count))
+        let thumbnail = fast_pdf_bitmap(&page, max_px).or_else(|| {
+            let stream = render_pdf_bitmap(&page, max_px, false)?;
+            let size = u32::try_from(stream.Size().ok()?).ok()?;
+            if size == 0 {
+                return None;
+            }
+            let input = stream.GetInputStreamAt(0).ok()?;
+            let reader = DataReader::CreateDataReader(&input).ok()?;
+            reader.LoadAsync(size).ok()?.join().ok()?;
+            let mut buf = vec![0u8; size as usize];
+            reader.ReadBytes(&mut buf).ok()?;
+            from_encoded(&buf, max_px)
+        })?;
+        Some((thumbnail, count))
     }
+}
+
+fn render_pdf_bitmap(
+    page: &PdfPage,
+    max_px: u32,
+    uncompressed: bool,
+) -> Option<InMemoryRandomAccessStream> {
+    let stream = InMemoryRandomAccessStream::new().ok()?;
+    let opts = PdfPageRenderOptions::new().ok()?;
+    let size = page.Size().ok()?;
+    // Set the long edge so a portrait page fits the same pixel budget as a
+    // landscape page. Windows scales the other edge to preserve the aspect ratio.
+    if size.Height > size.Width {
+        opts.SetDestinationHeight(max_px).ok()?;
+    } else {
+        opts.SetDestinationWidth(max_px).ok()?;
+    }
+    if uncompressed {
+        opts.SetBitmapEncoderId(BitmapEncoder::BmpEncoderId().ok()?)
+            .ok()?;
+    }
+    page.RenderWithOptionsToStreamAsync(&stream, &opts)
+        .ok()?
+        .join()
+        .ok()?;
+    Some(stream)
+}
+
+fn fast_pdf_bitmap(page: &PdfPage, max_px: u32) -> Option<Thumbnail> {
+    // The bitmap stays in memory, so PNG compression and a second resampling
+    // pass would only delay showing the already sized page.
+    let stream = render_pdf_bitmap(page, max_px, true)?;
+    stream.Seek(0).ok()?;
+    let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.join().ok()?;
+    let width = decoder.PixelWidth().ok()?;
+    let height = decoder.PixelHeight().ok()?;
+    if width == 0 || height == 0 || width > max_px || height > max_px {
+        return None;
+    }
+    let transform = BitmapTransform::new().ok()?;
+    let pixels = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Rgba8,
+            BitmapAlphaMode::Straight,
+            &transform,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )
+        .ok()?
+        .join()
+        .ok()?
+        .DetachPixelData()
+        .ok()?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    (pixels.len() == expected).then(|| Thumbnail {
+        width,
+        height,
+        rgba: pixels.to_vec(),
+    })
 }

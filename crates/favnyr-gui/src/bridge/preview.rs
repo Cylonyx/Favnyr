@@ -42,7 +42,7 @@ const WORKSPACE: i32 = 4;
 
 /// How long a followed selection rests before the preview reads the file
 /// it now shows.
-const FOLLOW_DELAY: Duration = Duration::from_millis(150);
+const FOLLOW_DELAY: Duration = Duration::from_millis(16);
 
 /// Entries of the right-click menu of a preview tab, as the interface names
 /// them.
@@ -805,9 +805,8 @@ fn followed(count: usize, first: Option<(PathBuf, bool)>, lang: Lang) -> Followe
     }
 }
 
-/// The selection of the active view changed: the previews following it
-/// catch up once it rests, so holding an arrow key reads only the file it
-/// stops on.
+/// A short delay coalesces selection updates. While a read is running, only
+/// the latest request waits behind it.
 pub(super) fn selection_changed(window: &MainWindow, state: &AppState) {
     let following = state.panels.borrow().iter().any(follows_a_view);
     let floating = floating::selection_changed(state);

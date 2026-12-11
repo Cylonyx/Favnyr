@@ -71,6 +71,7 @@ windows = { version = "0.62.2", features = [
     # Native PDF thumbnails (Windows' built-in PDF engine) — WinRT, standalone.
     "Foundation",
     "Data_Pdf",
+    "Graphics_Imaging",
     "Storage",
     # StorageFolder::GetFolderFromPathAsync moved behind this generated feature
     # in windows 0.62 (used when sharing directories through the native sheet).
