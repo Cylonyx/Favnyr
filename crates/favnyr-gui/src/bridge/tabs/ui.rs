@@ -1,9 +1,10 @@
 //! Tab interactions publish through the view's stable tab projection.
 
 use slint::{ComponentHandle, Model};
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
-use crate::bridge::{AppState, MainWindow, load_directory};
+use super::{Tab, TabId};
+use crate::bridge::{AppState, MainWindow, load_directory, update_window_title};
 
 fn publish_selection(window: &MainWindow, state: &AppState, target: Option<PathBuf>) {
     if let Some(path) = target {
@@ -42,6 +43,7 @@ fn reset_panel_selection(window: &MainWindow, state: &AppState, panel: usize) ->
 
 pub(in crate::bridge) fn install(window: &MainWindow, state: &AppState) {
     let groups = super::groups::install(window, state);
+    install_rename(window, state, groups.clone());
     let st = state.clone();
     let weak = window.as_weak();
     window.on_tab_clicked(move |index, modifiers| {
@@ -109,5 +111,57 @@ pub(in crate::bridge) fn install(window: &MainWindow, state: &AppState) {
             return false;
         };
         reset_panel_selection(&window, &st, panel)
+    });
+}
+
+fn install_rename(window: &MainWindow, state: &AppState, groups: Rc<super::groups::State>) {
+    let target = Rc::new(Cell::new(None::<TabId>));
+    let st = state.clone();
+    let weak = window.as_weak();
+    let draft_target = target.clone();
+    window.on_tab_rename_begin(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let Some(id) = groups.context_tab() else {
+            return;
+        };
+        let Some(title) = st
+            .panels
+            .borrow()
+            .iter()
+            .flat_map(|p| &p.tabs.tabs)
+            .find(|t| t.id == id)
+            .map(Tab::title)
+        else {
+            return;
+        };
+        draft_target.set(Some(id));
+        window.set_tab_rename_title(title.into());
+        window.set_tab_rename_open(true);
+    });
+
+    window.on_tab_rename_valid(|title| Tab::valid_title(&title));
+
+    let st = state.clone();
+    let weak = window.as_weak();
+    window.on_tab_rename_submit(move |title| {
+        let Some(window) = weak.upgrade() else { return };
+        if !window.get_tab_rename_open() || !Tab::valid_title(&title) {
+            return;
+        }
+        let Some(id) = target.take() else { return };
+        let panel = {
+            let mut panels = st.panels.borrow_mut();
+            let Some((panel, tab)) = panels.iter_mut().enumerate().find_map(|(i, panel)| {
+                let tab = panel.tabs.tabs.iter_mut().find(|tab| tab.id == id)?;
+                Some((i, tab))
+            }) else {
+                return;
+            };
+            tab.custom_title = Some(title.trim().to_owned());
+            panel
+        };
+        super::projection::publish(&window, &st, panel);
+        update_window_title(&window, &st);
+        st.persist_workspace();
     });
 }

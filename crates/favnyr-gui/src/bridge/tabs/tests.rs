@@ -497,6 +497,7 @@ fn tab_extraction_preserves_surviving_focus_and_chooses_a_close_neighbor() {
 #[test]
 fn duplication_and_restore_allocate_new_ids_while_transfer_keeps_the_original() {
     let mut source = sample(2, 0);
+    source.tabs[0].custom_title = Some("Projects".into());
     let original = source.tabs[0].id;
     let saved = tab_to_state(&source.tabs[0]);
     assert!(source.duplicate(0));
@@ -596,10 +597,12 @@ fn closing_an_unrelated_tab_keeps_the_group_page_and_closing_its_last_member_cle
 #[test]
 fn a_preview_tab_shows_no_listing_survives_a_restart_and_turns_back_into_its_folder() {
     let mut book = sample(1, 0);
+    book.tabs[0].custom_title = Some("Projects".into());
     book.tabs[0].show_hidden = true;
     book.tabs[0].item_arrangement = ItemArrangement::Grid;
     let file = PathBuf::from("folder01").join("my_file.txt");
     let tab = Tab::previewing(file.clone(), &book.tabs[0]);
+    assert_eq!(tab.title(), "my_file.txt");
     book.insert_after(0, tab).unwrap();
     assert_eq!(book.active_preview(), Some(file.as_path()));
     assert!(!book.shows_listing());

@@ -7,12 +7,15 @@
 //! Synchronous sends have a timeout; hover previews use asynchronous messages.
 
 #[cfg(windows)]
+mod dpi_drag;
+
+#[cfg(windows)]
 mod imp {
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use tracing::info;
 
-    type Hwnd = isize;
+    pub(super) type Hwnd = isize;
 
     #[repr(C)]
     struct Point {
@@ -111,7 +114,7 @@ mod imp {
             id: usize,
             ref_data: usize,
         ) -> i32;
-        fn DefSubclassProc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+        pub(super) fn DefSubclassProc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     }
 
     const WM_COPYDATA: u32 = 0x004A;
@@ -325,6 +328,9 @@ mod imp {
         _data: usize,
     ) -> isize {
         unsafe {
+            if let Some(result) = super::dpi_drag::on_message(hwnd, msg, wparam, lparam) {
+                return result;
+            }
             // Hover (async PostMessage): SCREEN coords packed into wparam/lparam.
             if msg != 0 && msg == WM_BATCH_BEGIN.load(Ordering::Relaxed) {
                 HOVER_COUNT.store(

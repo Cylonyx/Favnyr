@@ -57,7 +57,7 @@ impl ItemArrangement {
     }
 }
 
-/// Serializable state of a tab: current path + sort + display mode.
+/// Serializable state of a tab: current path, custom title and display settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabState {
     /// Optional membership in a group owned by the containing view.
@@ -68,6 +68,8 @@ pub struct TabState {
     )]
     pub tab_group_id: Option<String>,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
     #[serde(default = "default_sort_column")]
     pub sort_column: SortColumn,
     #[serde(default = "default_sort_order")]
@@ -310,6 +312,7 @@ impl WorkspaceState {
                 tabs: vec![TabState {
                     tab_group_id: None,
                     path: String::new(),
+                    custom_title: None,
                     sort_column: SortColumn::Name,
                     sort_order: SortOrder::Asc,
                     secondary_sort: None,
@@ -676,6 +679,7 @@ mod tests {
                     tabs: vec![TabState {
                         tab_group_id: None,
                         path: "/home/u/Documents".into(),
+                        custom_title: None,
                         sort_column: SortColumn::Size,
                         sort_order: SortOrder::Desc,
                         secondary_sort: None,
@@ -701,6 +705,7 @@ mod tests {
                         TabState {
                             tab_group_id: None,
                             path: "/tmp".into(),
+                            custom_title: None,
                             sort_column: SortColumn::Name,
                             sort_order: SortOrder::Asc,
                             secondary_sort: None,
@@ -716,6 +721,7 @@ mod tests {
                         TabState {
                             tab_group_id: None,
                             path: "/etc".into(),
+                            custom_title: None,
                             sort_column: SortColumn::Modified,
                             sort_order: SortOrder::Desc,
                             secondary_sort: None,
@@ -989,6 +995,7 @@ item_arrangement = "future"
             .map(|index| TabState {
                 tab_group_id: None,
                 path: format!("/closed/{index}"),
+                custom_title: None,
                 sort_column: SortColumn::Name,
                 sort_order: SortOrder::Asc,
                 secondary_sort: None,
@@ -1089,6 +1096,7 @@ item_arrangement = "future"
                 tabs: vec![TabState {
                     tab_group_id: None,
                     path: "/x".into(),
+                    custom_title: None,
                     sort_column: SortColumn::Name,
                     sort_order: SortOrder::Asc,
                     secondary_sort: None,
@@ -1139,6 +1147,7 @@ item_arrangement = "future"
                     tabs: vec![TabState {
                         tab_group_id: None,
                         path: "/y".into(),
+                        custom_title: None,
                         sort_column: SortColumn::Name,
                         sort_order: SortOrder::Asc,
                         secondary_sort: None,
@@ -1443,6 +1452,7 @@ name =",
                 tabs: vec![TabState {
                     tab_group_id: None,
                     path: "/var".into(),
+                    custom_title: None,
                     sort_column: SortColumn::Name,
                     sort_order: SortOrder::Asc,
                     secondary_sort: None,

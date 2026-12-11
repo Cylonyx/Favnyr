@@ -334,6 +334,7 @@ uri_foreign_title = "Esta localização é servida pelo seu ambiente de trabalho
 uri_foreign_hint = "O Favnyr navega por pastas locais e por partilhas montadas como pastas. Este endereço não é um deles, mas o seu ambiente de trabalho sabe abri-lo."
 uri_foreign_open = "Abrir no ambiente de trabalho"
 tab_duplicate = "Duplicar separador"
+tab_rename = "Mudar o nome do separador"
 tab_group_default_name = "Grupo"
 tab_group_menu = "Agrupar separadores"
 tab_group_new = "Novo grupo…"

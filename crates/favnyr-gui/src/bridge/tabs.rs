@@ -48,6 +48,7 @@ pub(super) struct Tab {
     pub(super) tab_group_id: Option<String>,
     pub(super) id: TabId,
     pub(super) current_path: PathBuf,
+    pub(super) custom_title: Option<String>,
     pub(super) history: NavHistory,
     pub(super) sort: SortState,
     /// Selection anchor for Shift+click. `-1` if none.
@@ -158,6 +159,7 @@ impl Tab {
             tab_group_id: None,
             id: TabId::new(),
             current_path: initial,
+            custom_title: None,
             history: h,
             sort: SortState::default(),
             selection_anchor: -1,
@@ -183,6 +185,16 @@ impl Tab {
         }
     }
 
+    pub(super) fn title(&self) -> String {
+        self.custom_title.clone().unwrap_or_else(|| {
+            super::tab_title(self.preview_file.as_deref().unwrap_or(&self.current_path))
+        })
+    }
+
+    pub(super) fn valid_title(title: &str) -> bool {
+        !title.trim().is_empty() && !title.chars().any(char::is_control)
+    }
+
     /// A tab previewing `file`, whose folder is the one holding it. It takes
     /// the display settings of `like`, the tab it is opened from, so that
     /// turned back into a listing it shows the folder the same way.
@@ -190,6 +202,7 @@ impl Tab {
         let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut tab = Self::restored(folder, &tab_to_state(like));
         tab.tab_group_id = None;
+        tab.custom_title = None;
         tab.preview_file = Some(file);
         tab
     }
@@ -236,6 +249,7 @@ impl Tab {
             preview_siblings: None,
             preview_blank: None,
             current_path: path,
+            custom_title: saved.custom_title.clone(),
             history: h,
             sort: SortState {
                 column: saved.sort_column,
@@ -308,6 +322,7 @@ pub(super) fn tab_to_state(tab: &Tab) -> TabState {
     TabState {
         tab_group_id: tab.tab_group_id.clone(),
         path: tab.current_path.display().to_string(),
+        custom_title: tab.custom_title.clone(),
         sort_column: tab.sort.column,
         sort_order: tab.sort.order,
         secondary_sort: tab.sort.secondary,

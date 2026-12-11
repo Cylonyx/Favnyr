@@ -1,7 +1,7 @@
 //! Shared geometry for tab rendering, scrolling and drop targeting.
 
 use super::{TabBook, TabId};
-use crate::bridge::{TabBarState, TabDropGap, TabInfo, tab_title};
+use crate::bridge::{AppState, MainWindow, TabBarState, TabDropGap, TabInfo};
 use favnyr_core::annotations::AnnotationStore;
 use slint::{Model, VecModel};
 use std::{
@@ -13,8 +13,17 @@ use std::{
 #[derive(Debug, Clone, PartialEq)]
 struct Shape {
     mode: u8,
-    tabs: Vec<(TabId, PathBuf, Option<PathBuf>, Option<String>)>,
+    tabs: Vec<TabShape>,
     groups: Vec<(String, String, bool)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabShape {
+    id: TabId,
+    path: PathBuf,
+    preview_file: Option<PathBuf>,
+    group_id: Option<String>,
+    custom_title: Option<String>,
 }
 
 impl Shape {
@@ -24,13 +33,12 @@ impl Shape {
             tabs: book
                 .tabs
                 .iter()
-                .map(|t| {
-                    (
-                        t.id,
-                        t.current_path.clone(),
-                        t.preview_file.clone(),
-                        t.tab_group_id.clone(),
-                    )
+                .map(|tab| TabShape {
+                    id: tab.id,
+                    path: tab.current_path.clone(),
+                    preview_file: tab.preview_file.clone(),
+                    group_id: tab.tab_group_id.clone(),
+                    custom_title: tab.custom_title.clone(),
                 })
                 .collect(),
             groups: book
@@ -40,6 +48,23 @@ impl Shape {
                 .map(|g| (g.id.clone(), g.name.clone(), g.collapsed))
                 .collect(),
         }
+    }
+}
+
+pub(super) fn publish(window: &MainWindow, state: &AppState, panel: usize) {
+    let panels = state.panels.borrow();
+    let Some(panel_state) = panels.get(panel) else {
+        return;
+    };
+    panel_state.tab_presentation.update(
+        &panel_state.tabs,
+        panel_state.tab_bar_mode,
+        &state.annotations.borrow(),
+    );
+    let next = panel_state.tab_presentation.state(&panel_state.tabs);
+    let model = window.get_tab_bars();
+    if model.row_data(panel).as_ref() != Some(&next) {
+        model.set_row_data(panel, next);
     }
 }
 
@@ -132,10 +157,8 @@ impl Presentation {
                 }
                 while index < end {
                     if group.is_none_or(|g| !g.collapsed) {
-                        // A preview is named by its file, a folder by itself.
                         let tab = &book.tabs[index];
-                        let title =
-                            tab_title(tab.preview_file.as_deref().unwrap_or(&tab.current_path));
+                        let title = tab.title();
                         let extent = if mode == 0 {
                             // The mark is drawn before the title, which keeps
                             // the room it had.

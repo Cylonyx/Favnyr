@@ -7989,7 +7989,7 @@ fn reset_into(window: &MainWindow, state: &AppState) {
 /// "Content" signature of a workspace for "modified" detection.
 ///
 /// We compare ONLY what matters to the user: **the tabs open per
-/// view** (path + sort + per-tab display settings), each view's **tab bar
+/// view** (path, custom title, sort and per-tab display settings), each view's **tab bar
 /// position**, group membership, names and colors, and the four **collapsible sections of the left
 /// sidebar**. We deliberately IGNORE volatile fields or ones not faithful to a
 /// capture∘load round-trip, which caused false positives: split
@@ -8003,6 +8003,7 @@ fn reset_into(window: &MainWindow, state: &AppState) {
 type TabSig = (
     Option<String>,
     String,
+    Option<String>,
     SortColumn,
     SortOrder,
     Option<SecondarySort>,
@@ -8028,6 +8029,7 @@ fn workspace_signature(ws: &WorkspaceState) -> WorkspaceSig {
                     (
                         t.tab_group_id.clone(),
                         t.path.clone(),
+                        t.custom_title.clone(),
                         t.sort_column,
                         t.sort_order,
                         t.secondary_sort,
@@ -12427,6 +12429,7 @@ fn deserialize_tab(payload: &str) -> Option<(Tab, Option<(i32, i32)>)> {
         &TabState {
             tab_group_id: None,
             path: p[0].into(),
+            custom_title: None,
             sort_column: column,
             sort_order: order,
             secondary_sort: p
@@ -23610,6 +23613,7 @@ mod tests {
         TabState {
             tab_group_id: None,
             path: path.into(),
+            custom_title: None,
             sort_column: SortColumn::Name,
             sort_order: SortOrder::Asc,
             secondary_sort: None,

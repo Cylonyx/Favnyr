@@ -360,6 +360,89 @@ fn group_editor_keyboard_changes_a_draft_and_keeps_palette_enter_out_of_submit()
 }
 
 #[test]
+fn tab_rename_menu_saves_the_label_independently_of_navigation() {
+    use crate::bridge::{AppState, Config, WorkspaceState, update_panels_ui};
+    use slint::Model;
+
+    crate::test_support::run(|| {
+        let folder = crate::test_support::TestFolder::new();
+        let original = folder.0.join("original");
+        let destination = folder.0.join("destination");
+        std::fs::create_dir(&original).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        let config = Config::default();
+        let state = AppState::new_at(config.clone(), original.clone(), 0);
+        state.set_ephemeral();
+        let window = crate::MainWindow::new().unwrap();
+        super::ui::install(&window, &state);
+        update_panels_ui(&window, &state);
+        window.show().unwrap();
+        let press = |text: slint::SharedString| {
+            slint::platform::update_timers_and_animations();
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            slint::platform::update_timers_and_animations();
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let tab = || {
+            window
+                .get_panels()
+                .row_data(0)
+                .unwrap()
+                .tabs
+                .row_data(0)
+                .unwrap()
+        };
+        assert_eq!(tab().title, "original");
+        let before = state.capture_workspace();
+
+        let open_rename = || {
+            assert_eq!(window.invoke_tab_context_selection(0, 0), 1);
+            window.set_tab_menu_open(true);
+            press(Key::DownArrow.into());
+            press(Key::DownArrow.into());
+            press(Key::Return.into());
+            assert!(window.get_tab_rename_open());
+            assert_eq!(window.get_tab_rename_title(), "original");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        open_rename();
+        press("Discard this".into());
+        press(Key::Escape.into());
+        assert_eq!(tab().title, "original");
+        assert!(!window.get_tab_rename_open());
+
+        open_rename();
+        press("Reference material".into());
+        press(Key::Return.into());
+        assert!(!window.get_tab_rename_open());
+        assert_eq!(tab().title, "Reference material");
+        assert_eq!(tab().path.as_str(), original.to_str().unwrap());
+        assert!(original.is_dir());
+        assert!(crate::bridge::workspaces_differ(
+            &before,
+            &state.capture_workspace()
+        ));
+
+        crate::bridge::load_directory(&window, &state, &destination, true);
+        assert_eq!(tab().title, "Reference material");
+        assert_eq!(tab().path.as_str(), destination.to_str().unwrap());
+
+        let file = folder.0.join("workspace.toml");
+        state.capture_workspace().save(&file).unwrap();
+        let saved = WorkspaceState::load(&file).unwrap().unwrap();
+        let restored = AppState::from_workspace(config, saved);
+        update_panels_ui(&window, &restored);
+        assert_eq!(tab().title, "Reference material");
+        assert_eq!(tab().path.as_str(), destination.to_str().unwrap());
+        window.hide().unwrap();
+    });
+}
+
+#[test]
 fn group_menus_support_keyboard_commands_and_escape_without_file_state() {
     use std::{cell::RefCell, rc::Rc};
     crate::test_support::run(|| {
@@ -1700,7 +1783,7 @@ fn native_file_drag_releases_pointer_before_external_drop_menu() {
 fn group_choices_pointer_stays_active_past_close_delay() {
     use std::{cell::RefCell, rc::Rc, time::Duration};
     crate::test_support::run(|| {
-        for (count, item_y) in [(1, 227.0), (2, 143.0)] {
+        for (count, item_y) in [(1, 253.0), (2, 143.0)] {
             let ui = window_with_grouped_views(0);
             let commands = Rc::new(RefCell::new(Vec::new()));
             let calls = commands.clone();
