@@ -26,7 +26,7 @@ import { HorizontalBox, Palette, VerticalBox } from "std-widgets.slint";
 import { Button, CheckBox, ComboBox, LineEdit, RadioButton, ScrollView, SpinBox } from "widgets.slint";
 import {
     CascadeAnchor, ColumnInfo, Crumb, FavNode, FileRow, ItemGrid, ItemRect,
-    MenuShortcuts, OpenerItem, OpProgress, OrphanRow, OwRecipe, PanelBox, PanelView, PreviewMatch, PreviewView, PropRow,
+    MenuShortcuts, OpenerItem, OpProgress, OrphanRow, OwRecipe, PanelBox, PanelView, PdfRegion, PreviewMatch, PreviewPhase, PreviewView, PropRow,
     ShellCtxEntry, ShellExtRow, ShortcutCap, ShortcutGroup, ShortcutRow, SidebarHiddenEntry, SidebarPlace,
     SectionRow, SplitterView, TabInfo, TabBarState, TabDropGap, TabGroupChoice, TerminalLine,
     TerminalMenuEntry, WorkspaceEntry, QuicklaunchEntry
@@ -63,7 +63,7 @@ export {
     BulkRenameInputs, BulkRenameOptions, BulkRenameRow,
     TabInfo, TabBarState, TabDropGap, TabGroupChoice, Crumb, WorkspaceEntry, QuicklaunchEntry, SidebarPlace, SidebarHiddenEntry, TerminalLine, TerminalMenuEntry, OpenerItem, ShellCtxEntry, OrphanRow,
     ShellExtRow, FavNode, ColumnInfo, MenuShortcuts, ShortcutCap, ShortcutRow, ShortcutGroup,
-    FileRow, PanelBox, ItemGrid, ItemRect, PanelView, PreviewMatch, PreviewView, SectionRow, SplitterView, OwRecipe,
+    FileRow, PanelBox, ItemGrid, ItemRect, PanelView, PdfRegion, PreviewMatch, PreviewPhase, PreviewView, SectionRow, SplitterView, OwRecipe,
     OpProgress, PropRow,
     Strings, TextMetrics, CtxNav, KeyAdapter, NavKeys, Theme
 }
@@ -522,6 +522,8 @@ export component MainWindow inherits Window {
     }
     // Files dragged between two items reorder them in a folder not yet in
     // manual order, which the drop then switches on.
+    in-out property <int> default-drop-action: 0;
+    callback default-drop-action-changed(int);
     in-out property <bool> reorder-enables-manual: false;
     callback reorder-enables-manual-changed(bool);
     in-out property <bool> columns-menu-open: false;
@@ -865,12 +867,12 @@ export component MainWindow inherits Window {
     property <bool> folder-open-drag-used: false;
     callback folder-drag-dropped(int /*panel*/, int /*gap*/, int /*zone*/, string /*group*/);
     callback folder-drag-cancelled();
-    callback file-drag-action-for-modifiers(bool /*control*/, bool /*shift*/) -> int;
-    // -1 opens the action menu, 0 moves immediately, 1 copies immediately.
+    callback file-drag-action-for-modifiers(bool /*control*/, bool /*shift*/, int /*preference*/) -> int;
+    // -1 opens the action menu, 0 moves immediately, 1 copies, 2 links.
     in-out property <int> file-drag-action: -1;
     function update-file-drag-action() {
         if (root.file-drag-active && root.file-drag-source-panel >= 0) {
-            root.file-drag-action = root.file-drag-action-for-modifiers(root.ctrl-down, root.shift-down);
+            root.file-drag-action = root.file-drag-action-for-modifiers(root.ctrl-down, root.shift-down, root.default-drop-action);
         }
     }
     function end-file-drag() {
@@ -1147,6 +1149,7 @@ export component MainWindow inherits Window {
     callback preview-show-in-folder(int /*panel*/);
     // Turns the pages of the document a view previews.
     callback preview-turn(int /*panel*/, int /*delta*/);
+    callback preview-render-pdf-detail(int /*panel*/, int /*file*/, int /*page*/, PdfRegion);
     // Searches the text a view previews, from a byte offset, forward or back.
     callback preview-find(int /*panel*/, string, int, bool) -> PreviewMatch;
     // Shows the previous (-1) or next (1) file of the listing a preview was
@@ -3421,6 +3424,7 @@ export component MainWindow inherits Window {
                     preview-open => { root.preview-open(idx); }
                     preview-show-in-folder => { root.preview-show-in-folder(idx); }
                     preview-turn(delta) => { root.preview-turn(idx, delta); }
+                    preview-render-pdf-detail(file, page, region) => { root.preview-render-pdf-detail(idx, file, page, region); }
                     preview-step(delta) => { root.preview-step(idx, delta); }
                     preview-detach => { root.preview-detach(idx); }
                     toggle-sticky-preview => { root.toggle-sticky-preview(idx); }
@@ -3539,7 +3543,7 @@ export component MainWindow inherits Window {
                         root.file-drag-abs-y = y;
                         root.folder-open-drag-active = false;
                         root.folder-open-drag-used = false;
-                        root.file-drag-action = root.file-drag-action-for-modifiers(root.ctrl-down, root.shift-down);
+                        root.file-drag-action = root.file-drag-action-for-modifiers(root.ctrl-down, root.shift-down, root.default-drop-action);
                         root.native-drag-armed = false;   // re-arms the native drag
                         root.file-drag-manual-gap = -1;
                         root.file-drag-manual-panel = -1;
@@ -6806,7 +6810,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // Behaviour of every view, whatever its tab. Both
+                        // Behaviour of every view, whatever its tab. These
                         // options apply immediately everywhere.
                         Rectangle {
                             background: Theme.alternate-background.with-alpha(0.5);
@@ -6831,6 +6835,26 @@ export component MainWindow inherits Window {
                                     hint: Strings.settings-compact-preview-hint;
                                     checked <=> root.compact-preview-rows-enabled;
                                     toggled(on) => { root.compact-preview-rows-changed(on); }
+                                }
+                                Rectangle { height: 1px; background: Theme.border; }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: Strings.settings-drop-action;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Theme.foreground;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                    settings-drop := ComboBox {
+                                        width: 200px;
+                                        vertical-stretch: 0;
+                                        model: [Strings.drop-ask, Strings.drop-move, Strings.drop-copy, Strings.drop-link];
+                                        current-index <=> root.default-drop-action;
+                                        selected(_) => { root.default-drop-action-changed(settings-drop.current-index); }
+                                    }
                                 }
                                 Rectangle { height: 1px; background: Theme.border; }
                                 // Off by default: a folder is otherwise only
@@ -10143,6 +10167,7 @@ export component MainWindow inherits Window {
             action-icon: self.manual-reorder ? @image-url("../../assets/icons/move.svg")
                 : self.exec-drop ? @image-url("../../assets/icons/application.svg")
                 : root.folder-open-drag-active ? @image-url("../../assets/icons/folder.svg")
+                : root.file-drag-action == 2 ? @image-url("../../assets/icons/link-emblem.svg")
                 : root.file-drag-action == 1 ? @image-url("../../assets/icons/plus.svg")
                 : @image-url("../../assets/icons/move.svg");
             action-label: self.manual-reorder ? Strings.manual-order-drag
@@ -10150,6 +10175,7 @@ export component MainWindow inherits Window {
                 : root.folder-open-drag-active
                     ? (root.drag-target-group != "" ? Strings.tab-drag-join + " “" + root.drag-target-group-name + "”"
                         : self.split-drop ? Strings.drop-split : Strings.ctx-open-new-tab)
+                    : root.file-drag-action == 2 ? Strings.drop-link
                     : root.file-drag-action == 1 ? Strings.drop-copy : Strings.drop-move;
         }
 

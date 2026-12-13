@@ -1776,6 +1776,10 @@ pub fn install(window: &MainWindow, state: AppState) {
     window.set_grid_name_tooltip_enabled(cfg.grid_name_tooltip);
     window.set_search_path_tooltip_enabled(cfg.search_path_tooltip);
     push_double_click_ui(window, &cfg);
+    window.set_default_drop_action(match cfg.default_drop_action {
+        index @ 0..=3 => i32::from(index),
+        _ => 0,
+    });
     window.set_reorder_enables_manual(cfg.reorder_enables_manual_order);
     window.set_ws_panel_save_index(cfg.panel_save_policy().index());
     window.set_ws_shortcut_save_index(cfg.workspace_shortcut_save.index());
@@ -4941,8 +4945,16 @@ pub fn install(window: &MainWindow, state: AppState) {
             paths.iter().any(|path| favorite_target_exists(path))
         });
     }
-    window.on_file_drag_action_for_modifiers(|control, shift| {
-        crate::file_drag::DropAction::from_modifiers(control, shift) as i32
+    {
+        let st = state.clone();
+        window.on_default_drop_action_changed(move |index| {
+            if (0..=3).contains(&index) {
+                st.persist_config(|c| c.default_drop_action = index as u8);
+            }
+        });
+    }
+    window.on_file_drag_action_for_modifiers(|control, shift, preference| {
+        crate::file_drag::DropAction::from_modifiers(control, shift).with_default(preference) as i32
     });
     {
         let st = state.clone();
@@ -12681,6 +12693,7 @@ fn set_external_file_hover(
     window.set_file_drag_selection_can_favorite(false);
     window.set_file_drag_can_open(false);
     window.set_folder_open_drag_active(false);
+    let action = action.with_default(window.get_default_drop_action());
     window.set_file_drag_action(action as i32);
     window.set_file_drag_abs_x(wx);
     window.set_file_drag_abs_y(wy);
@@ -12799,6 +12812,7 @@ fn on_external_file_drop(
     window.set_file_drop_target_tab(target_tab);
 
     let (wx, wy) = screen_to_window_logical(window, screen_x, screen_y);
+    let action = action.with_default(window.get_default_drop_action());
     window.set_file_drop_menu_open(false);
     if window.invoke_file_drop_onto_exec() {
         // The callback consumed `external_drop_paths`.

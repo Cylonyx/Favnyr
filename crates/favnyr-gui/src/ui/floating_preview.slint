@@ -3,7 +3,7 @@ import { KeyAdapter, NavKeys, Tip } from "globals.slint";
 import { PreviewPane } from "preview.slint";
 import { Strings } from "strings.slint";
 import { Theme } from "theme.slint";
-import { PreviewMatch, PreviewView } from "types.slint";
+import { PdfRegion, PreviewMatch, PreviewView } from "types.slint";
 
 export component FloatingPreviewWindow inherits Window {
     in property <PreviewView> preview;
@@ -11,6 +11,7 @@ export component FloatingPreviewWindow inherits Window {
     callback dismiss();
     callback open-file();
     callback turn-page(int);
+    callback render-pdf-detail(int, int, PdfRegion);
     callback find(string, int, bool) -> PreviewMatch;
     property <int> find-request;
     property <int> shown-file: root.preview.file-id;
@@ -56,6 +57,7 @@ export component FloatingPreviewWindow inherits Window {
             take-focus => { keys.focus(); }
             open-file => { root.open-file(); }
             turn-page(delta) => { root.turn-page(delta); }
+            render-pdf-detail(file, page, region) => { root.render-pdf-detail(file, page, region); }
             app-key(event) => { return root.handle-key(event); }
             leave => { root.dismiss(); }
             find(query, from, forward) => { return root.find(query, from, forward); }

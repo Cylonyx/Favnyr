@@ -368,6 +368,9 @@ fn apply_global(strings: Strings<'_>, c: &HashMap<String, String>) {
     strings.set_preview_workspace(g("preview_workspace"));
     strings.set_preview_show_in_folder(g("preview_show_in_folder"));
     strings.set_preview_loading(g("preview_loading"));
+    strings.set_preview_opening_pdf(g("preview_opening_pdf"));
+    strings.set_preview_rendering_page(g("preview_rendering_page"));
+    strings.set_preview_rendering_detail(g("preview_rendering_detail"));
     strings.set_preview_prev_page(g("preview_prev_page"));
     strings.set_preview_next_page(g("preview_next_page"));
     strings.set_preview_page_number(g("preview_page_number"));
@@ -617,6 +620,8 @@ fn apply_global(strings: Strings<'_>, c: &HashMap<String, String>) {
     strings.set_net_delete_confirm(g("net_delete_confirm"));
     strings.set_open_many_title(g("open_many_title"));
     strings.set_open_many_confirm(g("open_many_confirm"));
+    strings.set_settings_drop_action(g("settings_drop_action"));
+    strings.set_drop_ask(g("drop_ask"));
     strings.set_drop_move(g("drop_move"));
     strings.set_drop_copy(g("drop_copy"));
     strings.set_drop_split(g("drop_split"));
@@ -1190,6 +1195,9 @@ mod tests {
                 "preview_workspace",
                 "preview_show_in_folder",
                 "preview_loading",
+                "preview_opening_pdf",
+                "preview_rendering_page",
+                "preview_rendering_detail",
                 "preview_unsupported",
                 "preview_missing",
                 "preview_failed",

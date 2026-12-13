@@ -1227,6 +1227,93 @@ fn workspace_preview_exposes_document_page_controls() {
 }
 
 #[test]
+fn pdf_zoom_requests_viewport_detail_and_reuses_it_during_short_pans() {
+    use std::{cell::RefCell, rc::Rc};
+
+    crate::test_support::run(|| {
+        let ui = crate::FloatingPreviewWindow::new().unwrap();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_render_pdf_detail(move |file, page, region| {
+            assert_eq!((file, page), (42, 0));
+            seen.borrow_mut().push(region);
+        });
+        let mut view = crate::PreviewView {
+            file_id: 42,
+            state: 1,
+            document: true,
+            image: slint::Image::from_rgb8(slint::SharedPixelBuffer::new(1024, 800)),
+            ..Default::default()
+        };
+        ui.set_preview(view.clone());
+        ui.show().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(480., 320.));
+        let settle = || {
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(std::time::Duration::from_millis(125));
+            slint::platform::update_timers_and_animations();
+        };
+        settle();
+        assert!(
+            requests.borrow().is_empty(),
+            "the fitted page needs only one bitmap"
+        );
+
+        let middle = LogicalPosition::new(240., 160.);
+        for _ in 0..14 {
+            ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: middle,
+                delta_x: 0.,
+                delta_y: 120.,
+            });
+        }
+        settle();
+        let [region] = requests
+            .take()
+            .try_into()
+            .expect("one render after the zoom burst");
+        assert!(region.page_width > 4096);
+        assert!((480..=800).contains(&region.width));
+        assert!(region.height <= 640);
+        assert!(region.x > 0 && region.y > 0);
+
+        view.detail_region = region.clone();
+        view.detail_image = slint::Image::from_rgb8(slint::SharedPixelBuffer::new(
+            region.width as u32,
+            region.height as u32,
+        ));
+        ui.set_preview(view);
+        let drag = |start: LogicalPosition, distance| {
+            let button = PointerEventButton::Left;
+            let end = LogicalPosition::new(start.x + distance, start.y);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position: start });
+            ui.window().dispatch_event(WindowEvent::PointerPressed {
+                position: start,
+                button,
+            });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position: end });
+            ui.window().dispatch_event(WindowEvent::PointerReleased {
+                position: end,
+                button,
+            });
+        };
+        drag(middle, 25.);
+        settle();
+        assert!(requests.borrow().is_empty());
+        drag(LogicalPosition::new(170., middle.y), 200.);
+        settle();
+        let [panned] = requests
+            .take()
+            .try_into()
+            .expect("a render for the newly exposed area");
+        assert_eq!(panned.page_width, region.page_width);
+        assert!((region.x - panned.x - 225).abs() <= 1);
+    });
+}
+
+#[test]
 fn comment_editor_restores_the_note_on_each_open() {
     use slint::platform::Key;
     use std::{cell::RefCell, rc::Rc};
