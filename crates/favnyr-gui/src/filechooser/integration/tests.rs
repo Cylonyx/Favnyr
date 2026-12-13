@@ -76,6 +76,23 @@ fn exact_user_content_is_restored_and_external_edits_are_never_overwritten() {
 }
 
 #[test]
+fn a_duplicate_descriptor_does_not_prolong_the_journal_lock() {
+    let (_folder, p) = setup();
+    fs::create_dir_all(p.journal.parent().unwrap()).unwrap();
+    let lock = fs::File::create(p.journal.with_extension("lock")).unwrap();
+    let duplicate = lock.try_clone().unwrap();
+    p.change_with_lock(true, lock).unwrap();
+    p.change(false).unwrap();
+    assert!(matches!(
+        p.change_with_lock(false, duplicate.try_clone().unwrap()),
+        Err(Error::Conflict)
+    ));
+    p.change(true).unwrap();
+    duplicate.try_lock().unwrap();
+    assert!(matches!(p.change(false), Err(Error::Io(_))));
+}
+
+#[test]
 fn journal_handles_interrupted_enable_and_interrupted_restore() {
     let (_folder, p) = setup();
     p.change(true).unwrap();
