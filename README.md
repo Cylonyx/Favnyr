@@ -160,8 +160,9 @@ A few things that are easy to miss.
 - **Hold Space while dragging one folder** and the drag opens it instead of
   moving it: drop on the edge of a view to split there, or in its middle to add
   a tab.
-- **Drag modifiers.** Ctrl copies straight away, Shift moves straight away, and
-  no modifier shows the Move/Copy menu.
+- **Drag and drop.** In Settings → General → When dropping files or folders,
+  choose Move here, Copy here, or Link here to skip the menu. Ask every time
+  keeps the menu. Hold Ctrl to copy or Shift to move regardless of the setting.
 - **Drop files on an executable** to open them with that program.
 - **Drop files on a tab** to move, copy or link them into that tab's folder,
   without switching to it.

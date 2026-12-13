@@ -620,6 +620,8 @@ fn apply_global(strings: Strings<'_>, c: &HashMap<String, String>) {
     strings.set_net_delete_confirm(g("net_delete_confirm"));
     strings.set_open_many_title(g("open_many_title"));
     strings.set_open_many_confirm(g("open_many_confirm"));
+    strings.set_settings_drop_action(g("settings_drop_action"));
+    strings.set_drop_ask(g("drop_ask"));
     strings.set_drop_move(g("drop_move"));
     strings.set_drop_copy(g("drop_copy"));
     strings.set_drop_split(g("drop_split"));

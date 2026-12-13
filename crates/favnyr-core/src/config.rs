@@ -313,6 +313,9 @@ pub struct Config {
     pub gutter_double_click: bool,
     #[serde(default = "default_gutter_double_click_action")]
     pub gutter_double_click_action: String,
+    /// General settings choice: 0 asks, 1 moves, 2 copies, 3 links.
+    #[serde(default)]
+    pub default_drop_action: u8,
     /// Dropping dragged items between two others reorders them in any folder
     /// and puts that folder in manual order at that moment. Off by default:
     /// a folder is then reordered only once its manual order was turned on.
@@ -442,6 +445,7 @@ impl Default for Config {
             empty_double_click_action: default_empty_double_click_action(),
             gutter_double_click: true,
             gutter_double_click_action: default_gutter_double_click_action(),
+            default_drop_action: 0,
             reorder_enables_manual_order: false,
             legacy_warn_unsaved_workspace: None,
             workspace_panel_save: Some(WorkspaceLoadPolicy::Ask),
@@ -936,6 +940,16 @@ mod tests {
         assert!(serialized.contains("sidebar_section_order"));
         let restored: Config = toml::from_str(&serialized).unwrap();
         assert_eq!(restored.sidebar_section_order, cfg.sidebar_section_order);
+    }
+
+    #[test]
+    fn default_drop_action_asks_until_a_choice_is_saved() {
+        let mut config: Config = toml::from_str("window_width = 1200").unwrap();
+        assert_eq!(config.default_drop_action, 0);
+        assert_eq!(Config::default().default_drop_action, 0);
+        config.default_drop_action = 1;
+        let restored: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(restored.default_drop_action, 1);
     }
 
     #[test]
