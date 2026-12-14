@@ -1487,6 +1487,8 @@ fn request(window: &MainWindow, previews: &State, mut job: Job) {
         entry.view.rendering_detail = false;
         entry.revision = serial;
         entry.pending_detail = None;
+        entry.view.preloading_page = false;
+        entry.view.page_image = Image::default();
         entry.view.detail_region = Default::default();
         entry.view.detail_image = Image::default();
     }
@@ -1903,7 +1905,13 @@ fn apply_deliveries(window: &MainWindow, state: &AppState) {
             kept.view.phase = PreviewPhase::Generic;
             continue;
         }
-        previews.insert(tab, shown_from(&delivery, lang));
+        let mut shown = shown_from(&delivery, lang);
+        if shown.view.document {
+            pdf_detail::preload(&mut shown);
+        }
+        previews.insert(tab, shown);
+        drop(previews);
+        pdf_detail::start(window, &state.preview, tab);
     }
     if update_floating {
         floating::publish(&state.preview);

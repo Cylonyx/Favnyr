@@ -359,22 +359,43 @@ export component PreviewPane inherits Rectangle {
     // Keep the first bitmap as the page's coordinate system during refinement.
     // The crop is sized in physical pixels, with a ceiling for very large panes.
     property <PdfRegion> detail: root.preview.detail-region;
-    property <float> detail-density: min(1, 4094phx / max(1phx,
-        min(content.width, root.shown-w), min(content.height, root.shown-h)));
+    property <length> visible-edge: max(1phx,
+        min(content.width, root.shown-w), min(content.height, root.shown-h));
+    // Pre-render up to two 1.25x wheel steps. Stop adding pixels once the
+    // visible edge reaches 1536px, preserving the large-pane render budget.
+    property <float> screen-density: min(1, 4094phx / root.visible-edge);
+    property <float> detail-density: min(1.5625, max(root.screen-density, 1536phx / root.visible-edge),
+        65536phx / max(1phx, root.shown-w, root.shown-h));
     property <int> detail-page-w: max(1, round(root.shown-w / 1phx * root.detail-density));
     property <int> detail-page-h: max(1, round(root.shown-h / 1phx * root.detail-density));
-    property <bool> needs-detail: root.shown-w > root.preview.image.width * 1phx
-        || root.shown-h > root.preview.image.height * 1phx;
+    property <image> base-image: root.preview.page-image.width > 0
+        ? root.preview.page-image : root.preview.image;
+    property <bool> needs-detail: round(root.shown-w / 1phx) > root.base-image.width
+        || round(root.shown-h / 1phx) > root.base-image.height;
+    // Keep scaling the last crop with the page while its replacement renders.
     property <bool> detail-visible: root.preview.document && !root.preview.busy && root.needs-detail
-        && root.detail.width > 0 && root.detail.page-width == root.detail-page-w
-        && root.detail.page-height == root.detail-page-h;
+        && root.detail.width > 0;
+    pure function detail-covers-view() -> bool {
+        if (root.detail.width <= 0
+            || root.detail.page-width < round(root.shown-w / 1phx * root.screen-density)
+            || root.detail.page-height < round(root.shown-h / 1phx * root.screen-density)) {
+            return false;
+        }
+        // Compare in page coordinates even when the cached scale differs.
+        return root.detail.x <= floor(max(0px, -root.left) / root.shown-w * root.detail.page-width)
+            && root.detail.y <= floor(max(0px, -root.top) / root.shown-h * root.detail.page-height)
+            && root.detail.x + root.detail.width >= min(root.detail.page-width,
+                ceil((content.width - root.left) / root.shown-w * root.detail.page-width))
+            && root.detail.y + root.detail.height >= min(root.detail.page-height,
+                ceil((content.height - root.top) / root.shown-h * root.detail.page-height));
+    }
     property <PdfRegion> detail-target: root.pdf-crop();
     changed detail-target => {
+        // Sample the latest viewport during continuous scrolling.
         detail-timer.running = root.detail-target.width > 0;
-        if (detail-timer.running) { detail-timer.restart(); }
     }
     detail-timer := Timer {
-        interval: 60ms;
+        interval: 40ms;
         running: false;
         triggered => {
             self.running = false;
@@ -385,21 +406,19 @@ export component PreviewPane inherits Rectangle {
     }
 
     pure function pdf-crop() -> PdfRegion {
-        if (!root.preview.document || root.preview.state != 1 || root.preview.busy || !root.needs-detail
+        if (!root.preview.document || root.preview.state != 1 || root.preview.busy
+            || root.preview.preloading-page || !root.needs-detail
             || root.shown-w <= 0px || root.shown-h <= 0px
             || content.width <= 0px || content.height <= 0px) {
             return { };
         }
+        if (root.detail-covers-view()) { return { }; }
         let left = max(0, floor(-root.left / root.shown-w * root.detail-page-w));
         let top = max(0, floor(-root.top / root.shown-h * root.detail-page-h));
         let right = min(root.detail-page-w,
             ceil((content.width - root.left) / root.shown-w * root.detail-page-w));
         let bottom = min(root.detail-page-h,
             ceil((content.height - root.top) / root.shown-h * root.detail-page-h));
-        if (root.detail-visible && root.detail.x <= left && root.detail.y <= top
-            && root.detail.x + root.detail.width >= right && root.detail.y + root.detail.height >= bottom) {
-            return { };
-        }
         // Allow a short pan to reuse the already rendered crop.
         let margin-x = max(0, min(160, floor((4096 - (right - left)) / 2)));
         let margin-y = max(0, min(160, floor((4096 - (bottom - top)) / 2)));
@@ -579,7 +598,7 @@ export component PreviewPane inherits Rectangle {
             }
 
             if root.preview.state == 1 : Image {
-                source: root.preview.image;
+                source: root.base-image;
                 image-fit: contain;
                 x: root.left;
                 y: root.top;

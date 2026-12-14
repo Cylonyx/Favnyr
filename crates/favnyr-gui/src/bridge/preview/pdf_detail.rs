@@ -32,6 +32,7 @@ pub(super) fn request(
         let Some(shown) = shown.get_mut(&job.tab).filter(|shown| {
             shown.view.document
                 && !shown.view.busy
+                && !shown.view.preloading_page
                 && shown.file == job.file
                 && shown.page == job.page
         }) else {
@@ -55,7 +56,28 @@ fn valid(region: &PdfRegion) -> bool {
         && region.y <= region.page_height - region.height
 }
 
-fn start(window: &MainWindow, state: &State, tab: TabId) {
+// Keep the full page only in the visible preview, never in the eight-page
+// thumbnail cache. Use the same worker and size limit as deeper zooms.
+pub(super) fn preload(shown: &mut Shown) {
+    let size = shown.view.image.size();
+    let edge = size.width.max(size.height);
+    if edge == 0 || edge >= 4096 {
+        return;
+    }
+    let scale = |n: u32| ((n * 4096 + edge / 2) / edge).max(1) as i32;
+    let width = scale(size.width);
+    let height = scale(size.height);
+    shown.pending_detail = Some(PdfRegion {
+        page_width: width,
+        page_height: height,
+        width,
+        height,
+        ..Default::default()
+    });
+    shown.view.preloading_page = true;
+}
+
+pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
     // A new file or page can render immediately while old detail finishes.
     if state.pdf_detail.running.borrow().contains(&tab) {
         return;
@@ -101,6 +123,7 @@ fn start(window: &MainWindow, state: &State, tab: TabId) {
         }
         Err(error) => {
             if let Some(shown) = state.shown.borrow_mut().get_mut(&tab) {
+                shown.view.preloading_page = false;
                 shown.view.rendering_detail = false;
             }
             error!(%error, "PDF detail worker could not start");
@@ -154,23 +177,58 @@ pub(super) fn apply_deliveries(window: &MainWindow, state: &AppState) {
     }
 }
 
-fn apply_detail(state: &State, detail: &Detail) -> bool {
-    let Some(pixels) = detail.pixels.as_ref() else {
-        return false;
+// Compare fractions of the page without rounding at the crop edges.
+fn covers(outer: &PdfRegion, inner: &PdfRegion) -> bool {
+    let before = |a: i32, a_size: i32, b: i32, b_size: i32| {
+        i64::from(a) * i64::from(b_size) <= i64::from(b) * i64::from(a_size)
     };
+    before(outer.x, outer.page_width, inner.x, inner.page_width)
+        && before(outer.y, outer.page_height, inner.y, inner.page_height)
+        && before(
+            inner.x + inner.width,
+            inner.page_width,
+            outer.x + outer.width,
+            outer.page_width,
+        )
+        && before(
+            inner.y + inner.height,
+            inner.page_height,
+            outer.y + outer.height,
+            outer.page_height,
+        )
+}
+
+fn apply_detail(state: &State, detail: &Detail) -> bool {
     let mut shown = state.shown.borrow_mut();
     let Some(shown) = shown.get_mut(&detail.tab).filter(|shown| {
-        shown.revision == detail.revision
-            && !shown.view.busy
-            && shown.view.document
-            && shown
-                .pending_detail
-                .as_ref()
-                .is_none_or(|pending| pending == &detail.region)
+        shown.revision == detail.revision && !shown.view.busy && shown.view.document
     }) else {
         return false;
     };
-    shown.pending_detail = None;
+    if std::mem::take(&mut shown.view.preloading_page) {
+        if let Some(pixels) = &detail.pixels {
+            shown.view.page_image = Image::from_rgba8(pixels.clone());
+        }
+        // Publish even on failure so the viewport renderer can take over.
+        return true;
+    }
+    let Some(pixels) = detail.pixels.as_ref() else {
+        return false;
+    };
+    if let Some(pending) = &shown.pending_detail {
+        if pending == &detail.region {
+            shown.pending_detail = None;
+        } else {
+            // During a long zoom, show intermediate improvements without
+            // dropping the latest request or replacing a sharper crop.
+            let edge = |r: &PdfRegion| r.page_width.max(r.page_height);
+            if edge(&detail.region) <= edge(&shown.view.detail_region)
+                || !covers(&detail.region, pending)
+            {
+                return false;
+            }
+        }
+    }
     shown.view.detail_region = detail.region.clone();
     shown.view.detail_image = Image::from_rgba8(pixels.clone());
     true
@@ -179,6 +237,45 @@ fn apply_detail(state: &State, detail: &Detail) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_page_is_preloaded_once_and_failure_unblocks_detail() {
+        crate::test_support::run(|| {
+            let state = State::default();
+            let tab = TabId::new();
+            let mut shown = Shown {
+                file: "plan.pdf".into(),
+                page: 0,
+                view: PreviewView {
+                    document: true,
+                    image: Image::from_rgba8(SharedPixelBuffer::new(768, 480)),
+                    ..Default::default()
+                },
+                info: SharedString::new(),
+                content_of: None,
+                revision: 1,
+                pending_detail: None,
+            };
+            preload(&mut shown);
+            assert!(shown.view.preloading_page);
+            let region = shown.pending_detail.take().unwrap();
+            assert!(valid(&region));
+            assert_eq!((region.width, region.height), (4096, 2560));
+            assert_eq!((region.page_width, region.page_height), (4096, 2560));
+            state.shown.borrow_mut().insert(tab, shown);
+            let mut detail = Detail {
+                tab,
+                revision: 0,
+                region,
+                pixels: None,
+            };
+            assert!(!apply_detail(&state, &detail));
+            assert!(state.shown.borrow()[&tab].view.preloading_page);
+            detail.revision = 1;
+            assert!(apply_detail(&state, &detail));
+            assert!(!state.shown.borrow()[&tab].view.preloading_page);
+        });
+    }
 
     #[test]
     fn detail_for_an_old_page_or_viewport_cannot_replace_the_current_crop() {
@@ -221,6 +318,21 @@ mod tests {
             assert!(!apply_detail(&state, &detail));
             detail.revision = 2;
             detail.region = region;
+            assert!(!apply_detail(&state, &detail));
+            // A lower zoom covers the same location in page coordinates.
+            detail.region = PdfRegion {
+                page_width: 4000,
+                page_height: 3000,
+                x: 1750,
+                y: 1500,
+                width: 1,
+                height: 1,
+            };
+            assert!(apply_detail(&state, &detail));
+            assert_eq!(
+                state.shown.borrow()[&tab].pending_detail.as_ref(),
+                Some(&newer_region)
+            );
             assert!(!apply_detail(&state, &detail));
             detail.region = newer_region.clone();
             assert!(apply_detail(&state, &detail));
