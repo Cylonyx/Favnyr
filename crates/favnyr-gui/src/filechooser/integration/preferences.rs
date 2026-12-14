@@ -360,7 +360,18 @@ impl Preferences {
             .write(true)
             .mode(0o600)
             .open(lock_path)?;
+        self.change_with_lock(enabled, lock)
+    }
+
+    fn change_with_lock(&self, enabled: bool, lock: fs::File) -> Result<()> {
         lock.try_lock().map_err(io::Error::other)?;
+        let result = self.change_locked(enabled);
+        // A concurrent fork can keep a duplicate descriptor open until exec.
+        // Release the lock explicitly even when the change failed.
+        result.and(lock.unlock().map_err(Error::from))
+    }
+
+    fn change_locked(&self, enabled: bool) -> Result<()> {
         let mut records = self.records()?;
         let names = self.names()?;
         if enabled {

@@ -1227,6 +1227,76 @@ fn workspace_preview_exposes_document_page_controls() {
 }
 
 #[test]
+fn pdf_preloads_two_zoom_steps_and_keeps_detail_visible_during_refinement() {
+    use std::{cell::RefCell, rc::Rc};
+
+    crate::test_support::run_with_windows(|windows| {
+        let ui = crate::FloatingPreviewWindow::new().unwrap();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_render_pdf_detail(move |_, _, region| seen.borrow_mut().push(region));
+        let mut view = crate::PreviewView {
+            file_id: 42,
+            state: 1,
+            document: true,
+            image: slint::Image::from_rgb8(slint::SharedPixelBuffer::new(768, 768)),
+            ..Default::default()
+        };
+        ui.set_preview(view.clone());
+        ui.show().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(800., 720.));
+        let wait = |ms| {
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        };
+        let zoom = || {
+            ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(400., 360.),
+                delta_x: 0.,
+                delta_y: 120.,
+            });
+            wait(80);
+        };
+        view.page_image = slint::Image::from_rgb8(slint::SharedPixelBuffer::new(1152, 1152));
+        ui.set_preview(view.clone());
+        zoom();
+        zoom();
+        assert!(
+            requests.borrow().is_empty(),
+            "the full page covers both steps"
+        );
+        for _ in 0..3 {
+            zoom();
+            if !requests.borrow().is_empty() {
+                break;
+            }
+        }
+        let [region] = requests.take().try_into().expect("first deep zoom crop");
+        assert!(region.page_width > 1152);
+        let mut crop = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(
+            region.width as u32,
+            region.height as u32,
+        );
+        crop.make_mut_bytes().fill(255);
+        view.detail_image = slint::Image::from_rgb8(crop);
+        view.detail_region = region;
+        ui.set_preview(view);
+        zoom();
+        zoom();
+        assert!(requests.borrow().is_empty());
+        zoom();
+        assert_eq!(requests.borrow().len(), 1);
+        // The white crop must still cover the black base while the worker runs.
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 800 * 720];
+        windows.borrow()[0].draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 800);
+        });
+        assert_eq!(pixels[360 * 800 + 400].r, 255);
+    });
+}
+
+#[test]
 fn pdf_zoom_requests_viewport_detail_and_reuses_it_during_short_pans() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -1273,8 +1343,8 @@ fn pdf_zoom_requests_viewport_detail_and_reuses_it_during_short_pans() {
             .try_into()
             .expect("one render after the zoom burst");
         assert!(region.page_width > 4096);
-        assert!((480..=800).contains(&region.width));
-        assert!(region.height <= 640);
+        assert!((650..=1070).contains(&region.width));
+        assert!(region.height <= 820);
         assert!(region.x > 0 && region.y > 0);
 
         view.detail_region = region.clone();
@@ -1309,7 +1379,7 @@ fn pdf_zoom_requests_viewport_detail_and_reuses_it_during_short_pans() {
             .try_into()
             .expect("a render for the newly exposed area");
         assert_eq!(panned.page_width, region.page_width);
-        assert!((region.x - panned.x - 225).abs() <= 1);
+        assert!((region.x - panned.x - 352).abs() <= 1);
     });
 }
 
