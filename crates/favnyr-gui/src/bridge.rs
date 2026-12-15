@@ -8546,8 +8546,7 @@ fn delete_failure_notice(path: &Path, lang: Lang, kind: Option<std::io::ErrorKin
     })
 }
 
-/// Shared source of truth for deletions and renames refused by a
-/// Windows lock. The diagnostic is only triggered AFTER the actual failure.
+/// Identify the program holding a Windows lock after a sharing conflict.
 fn locked_item_notice(path: &Path, lang: Lang) -> Option<String> {
     let lock = favnyr_core::process_lock::diagnose(path)?;
     Some(i18n::item_in_use(
@@ -8556,6 +8555,12 @@ fn locked_item_notice(path: &Path, lang: Lang) -> Option<String> {
         &lock.processes,
         lock.truncated,
     ))
+}
+
+// The lock can clear between the failed operation and owner lookup.
+fn move_locked_notice(path: &Path, lang: Lang) -> String {
+    locked_item_notice(path, lang)
+        .unwrap_or_else(|| i18n::item_in_use(lang, &path_notice_name(path), &[], false))
 }
 
 /// Opens the menu to the keyboard, with nothing highlighted yet.
@@ -13658,7 +13663,7 @@ enum Heavy {
 }
 
 /// i18n labels captured (owned → Send) for the thread.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct OpLabels {
     /// Wording of the operation under way, with a `{name}` for the item being
     /// handled. Filled by `running_for` rather than stored ready: a batch
@@ -14132,14 +14137,23 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
             String::new(),
             String::new(),
         );
+        let mut refused = false;
         let mut sizes = Vec::with_capacity(items.len());
         let mut total = 0u64;
         for (src, _, _) in &items {
-            if is_cancelled() {
-                cancelled = true;
-                break;
-            }
-            let sz = ops::path_size(src);
+            let sz = match ops::transfer_size(src, kind == 1, &is_cancelled) {
+                Ok(size) => size,
+                Err(ops::ScanError::Cancelled) => {
+                    cancelled = true;
+                    break;
+                }
+                Err(ops::ScanError::Locked(path)) => {
+                    failure_notice = Some(move_locked_notice(&path, lang));
+                    had_error = true;
+                    refused = true;
+                    break;
+                }
+            };
             sizes.push(sz);
             total += sz;
             if last.elapsed() >= Duration::from_millis(80) {
@@ -14160,8 +14174,8 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
         // The scan has measured everything; nothing is written when the
         // destination cannot hold it. Asked once, after a walk that already
         // visited every source, so the answer costs nothing next to it.
-        let mut refused = false;
         if !cancelled
+            && !refused
             && let Some(message) = destination_too_small(
                 &favnyr_core::places::drives(),
                 &items,
@@ -14191,6 +14205,11 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                 // fallback to permanent deletion. Both failing → skip
                 // the item (never copy over a target that wasn't removed).
                 if *placement == Placement::Replace && target.exists() {
+                    if kind == 1 && favnyr_core::process_lock::check_move(src).is_err() {
+                        had_error = true;
+                        failure_notice.get_or_insert_with(|| move_locked_notice(src, lang));
+                        continue;
+                    }
                     if let Err(err) = ops::trash(target).or_else(|_| ops::permanent_delete(target))
                     {
                         had_error = true;
@@ -14255,6 +14274,13 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                         &mut |path, err| {
                             skipped_here += 1;
                             error!(error = %err, path = %path.display(), "merge: entry skipped");
+                            if moving
+                                && let favnyr_core::Error::Io(io) = err
+                                && favnyr_core::process_lock::is_sharing_violation(io)
+                            {
+                                failure_notice
+                                    .get_or_insert_with(|| move_locked_notice(path, lang));
+                            }
                             if first_skipped.is_none() {
                                 first_skipped = Some((path.to_path_buf(), file_error_kind(err)));
                             }
@@ -14311,8 +14337,8 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                 }
                 if kind == 1 {
                     // Move: fast rename, otherwise copy+delete.
-                    match std::fs::rename(src, target) {
-                        Ok(()) => {
+                    match ops::rename_for_move(src, target) {
+                        Ok(true) => {
                             done += sizes.get(i).copied().unwrap_or(0);
                             record_completed_target(&completed_targets, target);
                             deliver_op_event(
@@ -14324,7 +14350,12 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                                 },
                             );
                         }
-                        Err(_) => {
+                        Err(err) => {
+                            had_error = true;
+                            error!(error = %err, src = %src.display(), "move blocked by sharing violation");
+                            failure_notice.get_or_insert_with(|| move_locked_notice(src, lang));
+                        }
+                        Ok(false) => {
                             let mut skipped_here = 0_usize;
                             let copied = ops::copy_tree_progress(
                                 src,
@@ -20121,6 +20152,51 @@ mod tests {
         };
         let index = book.open_after_active(PathBuf::from("folder02"), display);
         assert_eq!(book.tabs[index].item_arrangement, ItemArrangement::Grid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_refuses_the_batch_before_replacing_any_target() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("favnyr-locked-move-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let first = dir.join("first");
+        let first_target = dir.join("first-target");
+        let source = dir.join("open");
+        let target = dir.join("existing");
+        std::fs::write(&first, b"first").unwrap();
+        std::fs::write(&source, b"source").unwrap();
+        std::fs::write(&target, b"original").unwrap();
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&source)
+            .unwrap();
+        let completed_targets = Arc::new(Mutex::new(Vec::new()));
+        let op_deliveries = Arc::new(Mutex::new(VecDeque::new()));
+        run_heavy(
+            Heavy::Move(vec![
+                (first.clone(), first_target.clone(), Placement::Free),
+                (source.clone(), target.clone(), Placement::Replace),
+            ]),
+            HeavyRuntime {
+                op_id: 1,
+                weak: Default::default(),
+                cancel: Default::default(),
+                lang: Lang::En,
+                labels: Default::default(),
+                op_deliveries: op_deliveries.clone(),
+                completed_targets: completed_targets.clone(),
+            },
+        );
+        assert!(completed_targets.lock().unwrap().is_empty());
+        assert!(op_deliveries.lock().unwrap().is_empty());
+        assert!(!first_target.exists());
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(source).unwrap(), b"source");
+        assert_eq!(std::fs::read(target).unwrap(), b"original");
+        drop(handle);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A transfer is stopped before it writes only when the destination

@@ -1,9 +1,8 @@
 //! Lightweight diagnostic for files held open by another process.
 //!
-//! Favnyr's hot path never goes through here: the diagnostic is only run
-//! after a destructive operation (delete, rename, or replace) has actually
-//! failed. On Windows, we first detect sharing conflicts with
-//! `CreateFileW`, then hand off only the affected files to Restart Manager
+//! Moves check delete sharing during the source scan, before writing.
+//! Other operations diagnose locks after a failure. On Windows we probe
+//! with `CreateFileW`, then hand off only the affected files to Restart Manager
 //! in a single batched call. This avoids costly per-file registry writes
 //! and bounds the work on large folders.
 
@@ -30,6 +29,30 @@ pub fn diagnose(path: &Path) -> Option<PathLock> {
     imp::diagnose(path)
 }
 
+/// Tests only this entry, without walking folders or looking up processes.
+pub fn check_move(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if imp::has_delete_share_conflict(path) {
+        return Err(std::io::Error::from_raw_os_error(
+            imp::ERROR_SHARING_VIOLATION as i32,
+        ));
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
+/// Preserve the original OS result even if the handle closes before a retry.
+pub fn is_sharing_violation(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    return error.raw_os_error() == Some(imp::ERROR_SHARING_VIOLATION as i32);
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 /// Confirms a delete-rights denial after a Shell failure with no error code.
 /// Opening a handle for DELETE access does not delete or modify the item.
 #[cfg(windows)]
@@ -52,9 +75,10 @@ mod imp {
     const DELETE_ACCESS: u32 = 0x0001_0000;
     const FILE_SHARE_ALL: u32 = 0x0000_0007;
     const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const ERROR_SUCCESS: u32 = 0;
-    const ERROR_SHARING_VIOLATION: u32 = 32;
+    pub(super) const ERROR_SHARING_VIOLATION: u32 = 32;
     const ERROR_MORE_DATA: u32 = 234;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
@@ -232,8 +256,8 @@ mod imp {
                 FILE_SHARE_ALL,
                 std::ptr::null_mut(),
                 OPEN_EXISTING,
-                // Necessary for folders, with no adverse effect on files.
-                FILE_FLAG_BACKUP_SEMANTICS,
+                // Moving or deleting a link acts on the link itself.
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
                 0,
             );
             if handle != INVALID_HANDLE_VALUE {
@@ -244,7 +268,7 @@ mod imp {
         }
     }
 
-    unsafe fn has_delete_share_conflict(path: &Path) -> bool {
+    pub(super) fn has_delete_share_conflict(path: &Path) -> bool {
         unsafe { delete_access_error(path) == Some(ERROR_SHARING_VIOLATION) }
     }
 
@@ -267,7 +291,7 @@ mod imp {
         };
         // Probe BEFORE metadata: a handle opened with share=0 can prevent
         // even reading the attributes, precisely in the case we're diagnosing.
-        let root_locked = unsafe { has_delete_share_conflict(path) };
+        let root_locked = has_delete_share_conflict(path);
         result.sharing_violation = root_locked;
         let Ok(root_metadata) = std::fs::symlink_metadata(path) else {
             if root_locked {
@@ -312,7 +336,7 @@ mod imp {
                     continue;
                 };
                 let is_dir = file_type.is_dir() && !file_type.is_symlink();
-                if unsafe { has_delete_share_conflict(&child) } {
+                if has_delete_share_conflict(&child) {
                     result.sharing_violation = true;
                     // Restart Manager refuses folders. A folder lock will
                     // therefore stay a generic diagnostic, while a file child
