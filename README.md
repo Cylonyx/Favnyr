@@ -80,9 +80,9 @@ In manual order mode, drop before or after an item to reposition the selection. 
 
 **Search.** Start typing to narrow a folder by name, or press Ctrl+F for the search bar, which can extend the search to subfolders.
 
-**Quick preview.** Press Space on a file, or right-click it and choose **Open preview**, to see it read-only in a tab of its own: images, PDF, texts etc (no video for now). Use **−**, **Fit**, or **+** to change the zoom. The mouse wheel zooms a PDF around the pointer, and Ctrl+wheel does the same for images. Drag a zoomed image or page to pan it. Enter a page number in the PDF pager and press Enter to jump there.
+**Quick preview.** Press Space on a file, or right-click it and choose **Open preview**, to see it read-only in a tab of its own. Word documents (`.docx`) show searchable text without page formatting or images. Excel workbooks (`.xlsx`) show searchable rows and columns from visible worksheets. AutoCAD drawings (`.dwg`) show the saved preview image when available. Use **−**, **Fit**, or **+** to change the zoom. The mouse wheel zooms a PDF around the pointer, and Ctrl+wheel does the same for images. Drag a zoomed image or page to pan it. Enter a page number in the PDF pager and press Enter to jump there.
 
-**Sticky preview.** Choose **Sticky preview** in the view’s display menu or under **Open preview** in a file’s context menu. The preview appears to the right of the file list and follows the file you select with the mouse or keyboard. Drag the divider to set its width. It keeps that share as the view resizes, with room reserved for the file list. Close it with the **×** in its header.
+**Sticky preview.** Click the preview button beside the address bar to show the selected file on the right. Drag the divider to resize the preview. Click the highlighted button again or use **×** to close it. Favnyr remembers the setting for each view in your workspace.
 
 https://github.com/user-attachments/assets/a3b9a97c-374c-423e-ae63-d30e02f69304
 

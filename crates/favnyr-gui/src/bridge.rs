@@ -508,6 +508,20 @@ impl Panel {
         true
     }
 
+    fn restore_view_options(&mut self, view: &ViewState) {
+        self.tab_bar_restore_mode = view.tab_bar_restore_mode.min(2);
+        *self.sticky_preview.get_mut() = view.sticky_preview.then(preview::Sticky::new);
+    }
+
+    fn inherit_view_options(&mut self, source: &Panel) {
+        self.tab_bar_restore_mode = source.tab_bar_restore_mode;
+        *self.sticky_preview.get_mut() = source
+            .sticky_preview
+            .borrow()
+            .is_some()
+            .then(preview::Sticky::new);
+    }
+
     fn from_detached(view: &ViewState, dirs: &[PathBuf], group_name: &str) -> Option<Self> {
         if dirs.is_empty() || dirs.len() != view.tabs.len() {
             return None;
@@ -531,7 +545,7 @@ impl Panel {
             view.tab_bar_mode,
             view.vbar_width,
         );
-        panel.tab_bar_restore_mode = view.tab_bar_restore_mode.min(2);
+        panel.restore_view_options(view);
         panel.repair_group_names(group_name);
         Some(panel)
     }
@@ -671,6 +685,7 @@ fn panel_to_state(panel: &Panel) -> ViewState {
         tab_bar_mode: panel.tab_bar_mode,
         tab_bar_restore_mode: panel.tab_bar_restore_mode,
         vbar_width: panel.vbar_user_w,
+        sticky_preview: panel.sticky_preview.borrow().is_some(),
     }
 }
 
@@ -6408,7 +6423,7 @@ pub fn install(window: &MainWindow, state: AppState) {
                         let cols = panels[active].columns.clone();
                         let mode = panels[active].tab_bar_mode;
                         let mut panel = Panel::with_mode(inherited, cols, mode, default_display);
-                        panel.tab_bar_restore_mode = panels[active].tab_bar_restore_mode;
+                        panel.inherit_view_options(&panels[active]);
                         panels.push(panel);
                         Some(new_idx)
                     } else {
@@ -8027,7 +8042,7 @@ type TabSig = (
     Option<i32>,
 );
 type GroupSig = (String, String, u8);
-type ViewSig = (Vec<TabSig>, u8, Vec<GroupSig>);
+type ViewSig = (Vec<TabSig>, u8, bool, Vec<GroupSig>);
 type WorkspaceSig = (Vec<ViewSig>, SidebarSectionsState);
 fn workspace_signature(ws: &WorkspaceState) -> WorkspaceSig {
     let panels = ws
@@ -8060,7 +8075,7 @@ fn workspace_signature(ws: &WorkspaceState) -> WorkspaceSig {
                 .iter()
                 .map(|g| (g.id.clone(), g.name.clone(), g.color_slot))
                 .collect();
-            (tabs, p.tab_bar_mode, groups)
+            (tabs, p.tab_bar_mode, p.sticky_preview, groups)
         })
         .collect();
     (panels, ws.sidebar_sections)
@@ -12916,7 +12931,7 @@ fn split_with_tab(
     let inherited_mode = panels[target_panel].tab_bar_mode;
     let inherited_vbar = panels[target_panel].vbar_user_w;
     let mut panel = Panel::from_tab(tab, inherited_cols, inherited_mode, inherited_vbar);
-    panel.tab_bar_restore_mode = panels[target_panel].tab_bar_restore_mode;
+    panel.inherit_view_options(&panels[target_panel]);
     if !state
         .layout
         .borrow_mut()
@@ -19630,7 +19645,7 @@ fn build_panels(ws: WorkspaceState, group_name: &str) -> (Vec<Panel>, LayoutNode
             ps.tab_bar_mode,
             ps.vbar_width,
         );
-        panel.tab_bar_restore_mode = ps.tab_bar_restore_mode.min(2);
+        panel.restore_view_options(ps);
         panel.repair_group_names(group_name);
         panels.push(panel);
     }
@@ -23437,6 +23452,18 @@ mod tests {
     }
 
     #[test]
+    fn sticky_preview_round_trips_independently_for_each_view() {
+        let mut saved = ws(vec![panel(vec![tab("left")]), panel(vec![tab("right")])]);
+        let original = saved.clone();
+        saved.panels[1].sticky_preview = true;
+        assert!(workspaces_differ(&original, &saved));
+        let stored = toml::to_string(&saved).unwrap();
+        let (panels, _, _) = build_panels(toml::from_str(&stored).unwrap(), "Group");
+        assert!(!panel_to_state(&panels[0]).sticky_preview);
+        assert!(panel_to_state(&panels[1]).sticky_preview);
+    }
+
+    #[test]
     fn grid_state_changes_are_part_of_the_workspace_signature() {
         let original = ws(vec![panel(vec![tab("folder01")])]);
         let mut changed = original.clone();
@@ -23507,6 +23534,7 @@ mod tests {
         saved.active_tab = 1;
         saved.tab_bar_mode = 2;
         saved.vbar_width = 170.0;
+        saved.sticky_preview = true;
         saved.tabs[0].item_arrangement = ItemArrangement::Grid;
         saved.tabs[0].zoom = Some(5);
         saved.tabs[0].grid_zoom = Some(3);
@@ -23585,6 +23613,7 @@ mod tests {
             tab_bar_mode: 0,
             tab_bar_restore_mode: 0,
             vbar_width: 0.0,
+            sticky_preview: false,
         }
     }
 

@@ -361,7 +361,7 @@ pub(in crate::bridge) fn install(window: &MainWindow, state: &AppState) {
             saved.view.tab_bar_mode,
             saved.view.vbar_width,
         );
-        candidate.tab_bar_restore_mode = saved.view.tab_bar_restore_mode;
+        candidate.restore_view_options(&saved.view);
         let dest = (gap >= 0).then(|| Destination {
             gap: gap as usize,
             group: (!group.is_empty()).then(|| group.to_string()),

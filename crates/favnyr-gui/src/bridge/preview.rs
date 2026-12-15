@@ -14,9 +14,11 @@ use super::*;
 use crate::PreviewPhase;
 use crate::navigation_history::NavHistory;
 
+mod docx;
 mod floating;
 mod pdf;
 mod pdf_detail;
+mod xlsx;
 pub(super) use floating::{
     apply_language as apply_floating_language, close as close_floating, paint as paint_floating,
 };
@@ -61,6 +63,8 @@ enum Route {
     Image,
     /// A PDF, rendered one page at a time.
     Pdf,
+    Docx,
+    Xlsx,
     /// Decoded by the interface, which draws it as a vector.
     Svg,
     /// Read as text, if its first bytes are text.
@@ -79,6 +83,8 @@ fn route(path: &Path, kind: FileKind) -> Route {
         FileKind::Image if extension.eq_ignore_ascii_case("svg") => Route::Svg,
         FileKind::Image | FileKind::Audio | FileKind::Video => Route::Image,
         FileKind::Document if extension.eq_ignore_ascii_case("pdf") => Route::Pdf,
+        FileKind::Document if extension.eq_ignore_ascii_case("docx") => Route::Docx,
+        FileKind::Document if extension.eq_ignore_ascii_case("xlsx") => Route::Xlsx,
         FileKind::File if thumbnail::is_model_preview_extension(extension) => Route::Image,
         // Everything else may be text: scripts, configuration, sources,
         // logs, files without an extension. The first bytes decide.
@@ -580,6 +586,7 @@ pub(super) fn install(window: &MainWindow, state: &AppState) {
                 *sticky = Some(Sticky::new());
             }
         }
+        st.persist_workspace();
         update_panels_ui(&w, &st);
     });
 
@@ -863,7 +870,7 @@ pub(super) struct Sticky {
 }
 
 impl Sticky {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             id: TabId::new(),
             selection: Followed::Nothing(String::new()),
@@ -1770,6 +1777,8 @@ fn read(job: Job, max_px: u32, cache: &pdf::Cache, progress: impl Fn(PreviewPhas
         }
         Route::Svg if delivery.size <= MAX_SVG_BYTES => Found::Svg(file.clone()),
         Route::Svg | Route::None => Found::Unsupported,
+        Route::Docx => office_preview(&file, docx::read(&file).map(|text| (text, false))),
+        Route::Xlsx => office_preview(&file, xlsx::read(&file)),
         Route::Text => read_text(&file),
     };
     delivery
@@ -1807,6 +1816,19 @@ fn not_rendered(kind: FileKind) -> Found {
     }
 }
 
+fn office_preview(file: &Path, result: anyhow::Result<(String, bool)>) -> Found {
+    match result {
+        Ok((text, truncated)) => {
+            let end = text.floor_char_boundary(MAX_TEXT_BYTES);
+            text_preview(&text[..end], truncated || end < text.len(), None)
+        }
+        Err(error) => {
+            debug!(%error, path = %file.display(), "preview: document not readable");
+            Found::Failed
+        }
+    }
+}
+
 fn read_text(file: &Path) -> Found {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -1821,12 +1843,16 @@ fn read_text(file: &Path) -> Found {
     let Some(decoded) = decode_text(&bytes, cut) else {
         return Found::Unsupported;
     };
-    let (text, lines, more) = excerpt(&decoded.text, MAX_TEXT_LINES);
+    text_preview(&decoded.text, cut, decoded.encoding)
+}
+
+fn text_preview(text: &str, cut: bool, encoding: Option<&'static str>) -> Found {
+    let (text, lines, more) = excerpt(text, MAX_TEXT_LINES);
     Found::Text {
         text,
         lines,
         truncated: cut || more,
-        encoding: decoded.encoding,
+        encoding,
     }
 }
 
@@ -2014,6 +2040,12 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
         } => {
             view.state = 2;
             view.text = text.as_str().into();
+            view.text_font = if cfg!(windows) {
+                "Consolas"
+            } else {
+                "DejaVu Sans Mono"
+            }
+            .into();
             view.lines = *lines as i32;
             facts.push(i18n::preview_lines_text(lang, *lines, *truncated));
             if let Some(encoding) = encoding {
@@ -2319,6 +2351,110 @@ fn sync_watch(window: &MainWindow, state: &State, tab: TabId, file: &Path) {
 mod tests {
     use super::*;
 
+    fn preview_file(file: &Path) -> Found {
+        let job = Job {
+            tab: TabId::new(),
+            file: file.to_owned(),
+            page: 0,
+            serial: 1,
+            refresh: false,
+        };
+        read(job, 1024, &pdf::Cache::default(), |_| {}).found
+    }
+
+    #[test]
+    fn excel_preview_aligns_visible_cells_and_uses_saved_formula_results() {
+        use std::io::Write;
+        let folder = crate::test_support::TestFolder::new();
+        let file = folder.0.join("stock.XLSX");
+        std::fs::write(&file, b"broken").unwrap();
+        assert!(matches!(preview_file(&file), Found::Failed));
+
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        let options: zip::write::FileOptions<'_, '_, ()> = Default::default();
+        for (name, xml) in [
+            (
+                "_rels/.rels",
+                r#"<Relationships>
+                <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+            </Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>
+                <sheet name="Stock" sheetId="1" r:id="r1"/>
+                <sheet name="Private" sheetId="2" state="hidden" r:id="r2"/>
+            </sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships>
+                <Relationship Id="r1" Type="relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                <Relationship Id="r2" Type="relationships/worksheet" Target="worksheets/sheet2.xml"/>
+            </Relationships>"#,
+            ),
+            (
+                "xl/sharedStrings.xml",
+                r#"<sst><si><t>Bolts</t></si></sst>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet><sheetData>
+                <row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>42</v></c></row>
+                <row r="2"><c r="C2"><f>C1*2</f><v>84</v></c></row>
+                <row r="3"><c r="C3"><f>SUM(C1:C2)</f></c></row>
+            </sheetData></worksheet>"#,
+            ),
+            (
+                "xl/worksheets/sheet2.xml",
+                r#"<worksheet><sheetData>
+                <row r="1"><c r="A1"><v>777</v></c></row>
+            </sheetData></worksheet>"#,
+            ),
+        ] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(xml.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        let Found::Text {
+            text,
+            truncated: false,
+            ..
+        } = preview_file(&file)
+        else {
+            panic!("expected a workbook preview");
+        };
+        assert!(text.contains("Stock") && text.contains("Bolts"));
+        assert!(!text.contains("Private") && !text.contains("777"));
+        let column = |value: &str| text.lines().find_map(|line| line.find(value)).unwrap();
+        assert_eq!(column("42"), column("84"));
+        assert_eq!(column("42"), column("=SUM(C1:C2)"));
+    }
+
+    #[test]
+    fn word_preview_shows_paragraphs_and_rejects_broken_packages() {
+        use std::io::Write;
+        let folder = crate::test_support::TestFolder::new();
+        let file = folder.0.join("notes.DOCX");
+        std::fs::write(&file, b"broken").unwrap();
+        assert!(matches!(preview_file(&file), Found::Failed));
+
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        let options: zip::write::FileOptions<'_, '_, ()> = Default::default();
+        writer.start_file("word/document.xml", options).unwrap();
+        writer.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body>
+              <w:p><w:r><w:t>A &amp; </w:t></w:r><w:r><w:t>B</w:t></w:r></w:p>
+              <w:p><w:r><w:tab/><w:t>Two</w:t><w:br/><w:t>Three</w:t></w:r></w:p>
+            </w:body>
+        </w:document>"#).unwrap();
+        writer.finish().unwrap();
+        assert!(
+            matches!(preview_file(&file), Found::Text { text, lines: 3, truncated: false, .. }
+            if text == "A & B\n    Two\nThree")
+        );
+    }
+
     #[test]
     fn preview_reads_link_targets_without_replacing_the_requested_identity() {
         let folder = crate::test_support::TestFolder::new();
@@ -2391,6 +2527,7 @@ mod tests {
         assert_eq!(route_of("photo01.png"), Route::Image);
         assert_eq!(route_of("drawing01.svg"), Route::Svg);
         assert_eq!(route_of("manual01.pdf"), Route::Pdf);
+        assert_eq!(route_of("drawing.DWG"), Route::Image);
         assert_eq!(route_of("part01.stl"), Route::Image);
         assert_eq!(route_of("clip01.mp4"), Route::Image);
         for text in [

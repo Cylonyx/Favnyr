@@ -1522,7 +1522,7 @@ export component PanelComponent inherits Rectangle {
             preferred-width: 0px;
             max-width: 99999px;
             property <length> tools-width: 248px;
-            property <length> actions-width: root.can-close ? 74px : 22px;
+            property <length> actions-width: root.can-close ? 110px : 58px;
             property <bool> wrap-address: self.width < self.tools-width + 8px + 120px + self.actions-width;
             property <bool> wrap-actions: self.width < 120px + 4px + self.actions-width;
             property <int> tool-columns: clamp(floor((self.width + 4px) / 36px), 1, 7);
@@ -1625,6 +1625,18 @@ export component PanelComponent inherits Rectangle {
                 width: nav-bar.actions-width;
                 height: 28px;
                 spacing: 4px;
+
+            NavIconButton {
+                enabled: !root.no-listing;
+                selected: body.show-sticky;
+                icon: @image-url("../../assets/icons/sticky-preview.svg");
+                tooltip-text: Strings.sticky-preview;
+                clicked => {
+                    root.cancel-address-edit();
+                    root.click-off-tabs();
+                    root.toggle-sticky-preview();
+                }
+            }
 
             // Grip: drag this whole view to exchange or rearrange its place.
             // In the nav bar rather than in the empty part of the tab strip:

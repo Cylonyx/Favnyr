@@ -38,6 +38,7 @@ pub use video::{from_video, video_duration_secs};
 /// Shared with the GUI so preview scheduling and row geometry stay aligned.
 pub fn is_model_preview_extension(extension: &str) -> bool {
     extension.eq_ignore_ascii_case("3mf")
+        || extension.eq_ignore_ascii_case("dwg")
         || extension.eq_ignore_ascii_case("stl")
         || extension.eq_ignore_ascii_case("obj")
         || extension.eq_ignore_ascii_case("glb")
@@ -87,6 +88,35 @@ pub fn generate(path: &Path, kind: FileKind, max_px: u32) -> Option<Thumbnail> {
 mod tests {
     use super::test_support::tempdir;
     use super::*;
+
+    #[test]
+    fn dwg_uses_only_the_indexed_preview() {
+        let dir = tempdir();
+        let path = dir.join("drawing.DWG");
+        let png = test_support::encoded_cover(image::ImageFormat::Png, [30, 60, 90, 255]);
+        let mut drawing = b"AC1027".to_vec();
+        drawing.resize(13, 0);
+        drawing.extend_from_slice(&64u32.to_le_bytes());
+        drawing.resize(64, 0);
+        drawing.extend_from_slice(&[
+            0x1f, 0x25, 0x6d, 0x07, 0xd4, 0x36, 0x28, 0x28, 0x9d, 0x57, 0xca, 0x3f, 0x9d, 0x44,
+            0x10, 0x2b,
+        ]);
+        drawing.extend_from_slice(&(10 + png.len() as u32).to_le_bytes());
+        drawing.extend_from_slice(&[1, 6]);
+        drawing.extend_from_slice(&94u32.to_le_bytes());
+        drawing.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        drawing.extend_from_slice(&png);
+        std::fs::write(&path, &drawing).unwrap();
+        let preview = generate(&path, FileKind::File, 10).unwrap();
+        assert_eq!((preview.width, preview.height), (10, 5));
+        assert_eq!(&preview.rgba[..4], &[30, 60, 90, 255]);
+
+        drawing[90..94].copy_from_slice(&u32::MAX.to_le_bytes());
+        std::fs::write(&path, drawing).unwrap();
+        assert!(generate(&path, FileKind::File, 10).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn generate_dispatches_by_kind() {

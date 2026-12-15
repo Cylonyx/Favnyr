@@ -161,6 +161,8 @@ pub struct ViewState {
     /// view.
     #[serde(default)]
     pub vbar_width: f32,
+    #[serde(default)]
+    pub sticky_preview: bool,
 }
 
 fn default_stretch() -> f32 {
@@ -329,6 +331,7 @@ impl WorkspaceState {
                 tab_bar_mode: 0,
                 tab_bar_restore_mode: 0,
                 vbar_width: 0.0,
+                sticky_preview: false,
             });
         }
         for p in &mut self.panels {
@@ -696,6 +699,7 @@ mod tests {
                     tab_bar_mode: 0,
                     tab_bar_restore_mode: 0,
                     vbar_width: 0.0,
+                    sticky_preview: false,
                 },
                 ViewState {
                     tab_groups: Default::default(),
@@ -739,6 +743,7 @@ mod tests {
                     tab_bar_mode: 0,
                     tab_bar_restore_mode: 0,
                     vbar_width: 0.0,
+                    sticky_preview: false,
                 },
             ],
             layout: None,
@@ -1113,6 +1118,7 @@ item_arrangement = "future"
                 tab_bar_mode: 0,
                 tab_bar_restore_mode: 0,
                 vbar_width: 0.0,
+                sticky_preview: false,
             }],
             layout: None,
             workspace_name: None,
@@ -1139,6 +1145,7 @@ item_arrangement = "future"
                     tab_bar_mode: 0,
                     tab_bar_restore_mode: 0,
                     vbar_width: 0.0,
+                    sticky_preview: false,
                 },
                 ViewState {
                     tab_groups: Default::default(),
@@ -1164,6 +1171,7 @@ item_arrangement = "future"
                     tab_bar_mode: 0,
                     tab_bar_restore_mode: 0,
                     vbar_width: 0.0,
+                    sticky_preview: false,
                 },
             ],
             layout: None,
@@ -1469,6 +1477,7 @@ name =",
                 tab_bar_mode: 0,
                 tab_bar_restore_mode: 0,
                 vbar_width: 0.0,
+                sticky_preview: false,
             }],
             layout: None,
             workspace_name: None,
