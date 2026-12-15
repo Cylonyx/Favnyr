@@ -88,6 +88,27 @@ export component PanelSplitterAbs inherits Rectangle {
     }
 }
 
+// Fit the list to its visible columns until the user moves the divider.
+// Grid view has no attribute columns, so it keeps the proportional split.
+export component StickyPreviewSplit inherits Rectangle {
+    in property <bool> show-sticky;
+    in property <bool> grid-mode;
+    in property <length> columns-extent;
+    in-out property <float> manual-share: 0;
+    changed show-sticky => {
+        if (!self.show-sticky) { self.manual-share = 0; }
+    }
+    property <length> preferred-preview: self.manual-share > 0
+        ? self.width * self.manual-share
+        : self.grid-mode ? self.width * 0.36 : self.width - self.columns-extent;
+    property <length> min-preview-width: min(168px, self.width * 0.35);
+    property <length> min-listing-width: min(220px, self.width * 0.55);
+    out property <length> preview-width: self.show-sticky
+        ? clamp(self.preferred-preview, self.min-preview-width, self.width - self.min-listing-width)
+        : 0px;
+    out property <length> listing-width: self.width - self.preview-width;
+}
+
 // ---------- PanelComponent: a complete panel (tabs + nav + rows + footer) ----------
 
 export component PanelComponent inherits Rectangle {
@@ -1522,7 +1543,7 @@ export component PanelComponent inherits Rectangle {
             preferred-width: 0px;
             max-width: 99999px;
             property <length> tools-width: 248px;
-            property <length> actions-width: root.can-close ? 74px : 22px;
+            property <length> actions-width: root.can-close ? 110px : 58px;
             property <bool> wrap-address: self.width < self.tools-width + 8px + 120px + self.actions-width;
             property <bool> wrap-actions: self.width < 120px + 4px + self.actions-width;
             property <int> tool-columns: clamp(floor((self.width + 4px) / 36px), 1, 7);
@@ -1625,6 +1646,18 @@ export component PanelComponent inherits Rectangle {
                 width: nav-bar.actions-width;
                 height: 28px;
                 spacing: 4px;
+
+            NavIconButton {
+                enabled: !root.no-listing;
+                selected: body.show-sticky;
+                icon: @image-url("../../assets/icons/sticky-preview.svg");
+                tooltip-text: Strings.sticky-preview;
+                clicked => {
+                    root.cancel-address-edit();
+                    root.click-off-tabs();
+                    root.toggle-sticky-preview();
+                }
+            }
 
             // Grip: drag this whole view to exchange or rearrange its place.
             // In the nav bar rather than in the empty part of the tab strip:
@@ -1822,22 +1855,14 @@ export component PanelComponent inherits Rectangle {
         // ===== Flickable wrapper: headers + list scroll TOGETHER horizontally =====
         // If the sum of column widths exceeds the available width,
         // a custom scrollbar appears at the bottom of the panel (see below).
-        body := Rectangle {
+        body := StickyPreviewSplit {
             vertical-stretch: 1;
             preferred-width: 0px;
             min-width: 0px;
             max-width: 99999px;
-            property <bool> show-sticky: !root.no-listing && root.view.sticky-preview;
-            // The divider stays at the same share of the body when the view
-            // resizes. The minimums scale down when space is tight.
-            property <float> preview-share: 0.36;
-            property <length> min-preview-width: min(168px, self.width * 0.35);
-            property <length> min-listing-width: min(220px, self.width * 0.55);
-            property <length> preview-width: self.show-sticky
-                ? clamp(self.width * self.preview-share,
-                    self.min-preview-width, self.width - self.min-listing-width)
-                : 0px;
-            property <length> listing-width: self.width - self.preview-width;
+            show-sticky: !root.no-listing && root.view.sticky-preview;
+            grid-mode: root.view.grid-mode;
+            columns-extent: self.total-col-w;
 
             // Actual row width: left gutter (`gutter-content`) +
             // visible columns (`content-width`) + right padding. It must
@@ -1848,6 +1873,10 @@ export component PanelComponent inherits Rectangle {
             // A 6px threshold absorbs residual rounding and spacing to
             // avoid a scrollbar almost as wide as the viewport.
             property <bool> needs-hscroll: !root.no-listing && !root.view.grid-mode && total-col-w > self.listing-width + 6px;
+
+            changed needs-hscroll => {
+                if (!self.needs-hscroll) { flickable.content-x = 0px; }
+            }
 
             flickable := Flickable {
                 x: 0;
@@ -2908,9 +2937,9 @@ export component PanelComponent inherits Rectangle {
                 vertical: true;
                 dragged(ax, _) => {
                     let width = body.absolute-position.x + body.width - ax;
-                    body.preview-share = clamp(width / max(1px, body.width), 0.15, 0.65);
+                    body.manual-share = clamp(width / max(1px, body.width), 0.01, 1.0);
                 }
-                equalize => { body.preview-share = 0.36; }
+                equalize => { body.manual-share = 0; }
             }
         } // closes the wrapper Rectangle (Flickable + scrollbars)
 

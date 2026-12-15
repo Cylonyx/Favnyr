@@ -19,6 +19,21 @@ slint::slint! {
     import { CtxNav, Tip } from "src/ui/globals.slint";
     import { Button as ReferenceButton, LineEdit as ReferenceEdit, CheckBox as ReferenceCheck,
         ComboBox as ReferenceCombo, SpinBox as ReferenceSpin, ScrollView as ReferenceScroll } from "std-widgets.slint";
+    import { StickyPreviewSplit } from "src/ui/panel.slint";
+    export component StickySplitHarness inherits Window {
+        width: 1400px; height: 100px;
+        in property <bool> opened;
+        in property <bool> grid;
+        in property <length> extent;
+        in-out property <float> share <=> split.manual-share;
+        out property <length> divider: split.listing-width;
+        split := StickyPreviewSplit {
+            width: root.width; height: root.height;
+            show-sticky: root.opened;
+            grid-mode: root.grid;
+            columns-extent: root.extent;
+        }
+    }
     export { Theme, Strings }
     export component WorkspaceQuicklaunchHintHarness inherits Window {
         width: 600px; height: 90px;
@@ -248,6 +263,31 @@ slint::slint! {
         scroll := ScrollView { }
         ref-scroll := ReferenceScroll { }
     }
+}
+
+#[test]
+fn sticky_preview_fits_visible_columns_again_after_reopening() {
+    crate::test_support::run(|| {
+        let ui = StickySplitHarness::new().unwrap();
+        ui.show().unwrap();
+        ui.set_extent(460.);
+        ui.set_opened(true);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(ui.get_divider(), 460.);
+        ui.set_extent(800.);
+        assert_eq!(ui.get_divider(), 800.);
+        ui.set_share(0.5);
+        assert_eq!(ui.get_divider(), 700.);
+        ui.set_opened(false);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(ui.get_divider(), 1400.);
+        ui.set_opened(true);
+        assert_eq!(ui.get_divider(), 800.);
+        ui.set_extent(1500.);
+        assert_eq!(ui.get_divider(), 1232.);
+        ui.set_grid(true);
+        assert_eq!(ui.get_divider(), 896.);
+    });
 }
 
 #[test]

@@ -527,21 +527,42 @@ fn copy_path_inner(src: &Path, dst: &Path, entered: &mut Vec<DirMark>) -> Result
 /// bar. Symbolic links count as 0 (the link is recreated, not its target).
 /// Best-effort: any access error counts as 0.
 pub fn path_size(path: &Path) -> u64 {
+    transfer_size(path, false, &|| false).expect("uncancellable copy scan")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScanError {
+    Cancelled,
+    Locked(PathBuf),
+}
+
+/// Check each entry before probing delete sharing or reading its metadata.
+pub fn transfer_size(
+    path: &Path,
+    moving: bool,
+    cancel: &dyn Fn() -> bool,
+) -> std::result::Result<u64, ScanError> {
+    if cancel() {
+        return Err(ScanError::Cancelled);
+    }
+    if moving && crate::process_lock::check_move(path).is_err() {
+        return Err(ScanError::Locked(path.to_owned()));
+    }
     let Ok(md) = std::fs::symlink_metadata(path) else {
-        return 0;
+        return Ok(0);
     };
     if md.file_type().is_symlink() {
-        0
+        Ok(0)
     } else if md.is_dir() {
         let mut total = 0;
         if let Ok(rd) = std::fs::read_dir(path) {
             for entry in rd.flatten() {
-                total += path_size(&entry.path());
+                total += transfer_size(&entry.path(), moving, cancel)?;
             }
         }
-        total
+        Ok(total)
     } else {
-        md.len()
+        Ok(md.len())
     }
 }
 
@@ -668,6 +689,20 @@ fn copy_tree_inner(
     }
 }
 
+/// A failed rename normally falls back to copy and delete. A sharing
+/// violation forbids that fallback, even if the initial scan succeeded.
+/// Cross-volume renames can fail before Windows checks the source handle.
+pub fn rename_for_move(src: &Path, dst: &Path) -> std::io::Result<bool> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(true),
+        Err(err) if crate::process_lock::is_sharing_violation(&err) => Err(err),
+        Err(_) => {
+            crate::process_lock::check_move(src)?;
+            Ok(false)
+        }
+    }
+}
+
 /// Merges folder `src` into the existing folder `dst`, as a file manager does
 /// when a folder is pasted onto one of the same name:
 ///   - what `dst` lacks is copied, or moved when `moving` (a rename, the copy
@@ -765,6 +800,9 @@ impl Merge<'_> {
         match (pasted_dir, existing.is_dir()) {
             (true, true) => self.folder(child, target, entered),
             (false, false) => {
+                if self.moving {
+                    crate::process_lock::check_move(child)?;
+                }
                 (self.discard)(target)?;
                 self.place(child, target, entered)
             }
@@ -783,7 +821,7 @@ impl Merge<'_> {
         target: &Path,
         entered: &mut Vec<DirMark>,
     ) -> Result<OpStatus> {
-        if self.moving && std::fs::rename(child, target).is_ok() {
+        if self.moving && rename_for_move(child, target)? {
             return Ok(OpStatus::Done);
         }
         copy_tree_inner(
@@ -1808,6 +1846,106 @@ mod tests {
             assert_eq!(pasted.join("subfolder01").exists(), !moving);
             std::fs::remove_dir_all(&dir).ok();
         }
+    }
+
+    #[test]
+    fn move_scan_can_cancel_inside_a_nested_folder() {
+        let dir = tempdir();
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let file = sub.join("open.txt");
+        write_file(&file, b"kept");
+        let visits = std::cell::Cell::new(0);
+        let scan = transfer_size(&dir, true, &|| {
+            visits.set(visits.get() + 1);
+            visits.get() == 3
+        });
+        assert_eq!(scan, Err(ScanError::Cancelled));
+        assert_eq!(path_size(&dir), 4);
+        assert_eq!(transfer_size(&dir, true, &|| false), Ok(4));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn readable_file_without_delete_sharing_blocks_moves_only() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempdir();
+        let file = dir.join("open.txt");
+        write_file(&file, b"kept");
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(&file)
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        assert_eq!(path_size(&file), 4);
+        assert_eq!(
+            transfer_size(&file, true, &|| false),
+            Err(ScanError::Locked(file.clone()))
+        );
+        assert_eq!(
+            transfer_size(&dir, true, &|| false),
+            Err(ScanError::Locked(file.clone()))
+        );
+        let target = dir.join("target.txt");
+        let err = rename_for_move(&file, &target).unwrap_err();
+        assert!(crate::process_lock::is_sharing_violation(&err));
+        assert!(!target.exists());
+        assert!(permanent_delete(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        drop(handle);
+        assert_eq!(transfer_size(&file, true, &|| false), Ok(4));
+        permanent_delete(&file).unwrap();
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_after_scan_neither_copies_nor_replaces_merge_entries() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempdir();
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir(&dst).unwrap();
+        let file = src.join("open.txt");
+        let target = dst.join("open.txt");
+        write_file(&file, b"source");
+        assert_eq!(transfer_size(&src, true, &|| false), Ok(6));
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&file)
+            .unwrap();
+        for replace in [false, true] {
+            if replace {
+                write_file(&target, b"original");
+            }
+            let mut skipped = Vec::new();
+            merge_tree_progress(
+                &src,
+                &dst,
+                true,
+                &mut |_| panic!("locked file copied"),
+                &mut |path, err| {
+                    assert!(matches!(err, Error::Io(io) if crate::process_lock::is_sharing_violation(io)));
+                    skipped.push(path.to_owned());
+                },
+                &mut |_| panic!("existing target discarded"),
+                &|| false,
+            ).unwrap();
+            assert_eq!(skipped, std::slice::from_ref(&file));
+            assert_eq!(std::fs::read(&file).unwrap(), b"source");
+            if replace {
+                assert_eq!(std::fs::read(&target).unwrap(), b"original");
+            } else {
+                assert!(!target.exists());
+            }
+        }
+        drop(handle);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

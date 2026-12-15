@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::io::Seek;
+use std::io::{Seek, SeekFrom};
 use std::path::Path;
 use std::process::Command;
 use zip::ZipArchive;
@@ -31,11 +31,65 @@ pub(super) fn from_model_preview(path: &Path, max_px: u32) -> Option<Thumbnail> 
     let extension = path.extension()?.to_str()?;
     if extension.eq_ignore_ascii_case("3mf") {
         from_3mf_preview(path, max_px)
+    } else if extension.eq_ignore_ascii_case("dwg") {
+        from_dwg_preview(path, max_px)
     } else if is_blend_extension(extension) {
         from_blend_preview(path, max_px)
     } else {
         None
     }
+}
+
+fn from_dwg_preview(path: &Path, max_px: u32) -> Option<Thumbnail> {
+    const SENTINEL: [u8; 16] = [
+        0x1f, 0x25, 0x6d, 0x07, 0xd4, 0x36, 0x28, 0x28, 0x9d, 0x57, 0xca, 0x3f, 0x9d, 0x44, 0x10,
+        0x2b,
+    ];
+    let mut file = File::open(path).ok()?;
+    let mut header = [0; 17];
+    file.read_exact(&mut header).ok()?;
+    if !header.starts_with(b"AC10") || !header[4..6].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let offset = u32::from_le_bytes(header[13..].try_into().ok()?);
+    file.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+    let mut section = [0; 21];
+    file.read_exact(&mut section).ok()?;
+    if section[..16] != SENTINEL {
+        return None;
+    }
+
+    // DWG stores absolute file offsets, but the section length starts at the entry count.
+    let size = u32::from_le_bytes(section[16..20].try_into().ok()?);
+    let end = u64::from(offset) + 20 + u64::from(size);
+    let count = section[20];
+    let data_start = u64::from(offset) + 21 + 9 * u64::from(count);
+    if data_start > end || end > file.metadata().ok()?.len() {
+        return None;
+    }
+    for _ in 0..count {
+        let mut entry = [0; 9];
+        file.read_exact(&mut entry).ok()?;
+        if entry[0] != 6 {
+            continue;
+        }
+        let start = u64::from(u32::from_le_bytes(entry[1..5].try_into().ok()?));
+        let length = u32::from_le_bytes(entry[5..].try_into().ok()?);
+        if start < data_start
+            || start + u64::from(length) > end
+            || length as usize > MAX_MODEL_IMAGE_BYTES
+        {
+            return None;
+        }
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut png = vec![0; length as usize];
+        file.read_exact(&mut png).ok()?;
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        return from_encoded_bounded(&png, max_px, MAX_MODEL_IMAGE_PIXELS);
+    }
+    None
 }
 
 /// Reads bounded decompressed bytes without creating extracted files or a shell.

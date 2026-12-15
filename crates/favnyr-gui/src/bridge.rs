@@ -508,6 +508,20 @@ impl Panel {
         true
     }
 
+    fn restore_view_options(&mut self, view: &ViewState) {
+        self.tab_bar_restore_mode = view.tab_bar_restore_mode.min(2);
+        *self.sticky_preview.get_mut() = view.sticky_preview.then(preview::Sticky::new);
+    }
+
+    fn inherit_view_options(&mut self, source: &Panel) {
+        self.tab_bar_restore_mode = source.tab_bar_restore_mode;
+        *self.sticky_preview.get_mut() = source
+            .sticky_preview
+            .borrow()
+            .is_some()
+            .then(preview::Sticky::new);
+    }
+
     fn from_detached(view: &ViewState, dirs: &[PathBuf], group_name: &str) -> Option<Self> {
         if dirs.is_empty() || dirs.len() != view.tabs.len() {
             return None;
@@ -531,7 +545,7 @@ impl Panel {
             view.tab_bar_mode,
             view.vbar_width,
         );
-        panel.tab_bar_restore_mode = view.tab_bar_restore_mode.min(2);
+        panel.restore_view_options(view);
         panel.repair_group_names(group_name);
         Some(panel)
     }
@@ -671,6 +685,7 @@ fn panel_to_state(panel: &Panel) -> ViewState {
         tab_bar_mode: panel.tab_bar_mode,
         tab_bar_restore_mode: panel.tab_bar_restore_mode,
         vbar_width: panel.vbar_user_w,
+        sticky_preview: panel.sticky_preview.borrow().is_some(),
     }
 }
 
@@ -6408,7 +6423,7 @@ pub fn install(window: &MainWindow, state: AppState) {
                         let cols = panels[active].columns.clone();
                         let mode = panels[active].tab_bar_mode;
                         let mut panel = Panel::with_mode(inherited, cols, mode, default_display);
-                        panel.tab_bar_restore_mode = panels[active].tab_bar_restore_mode;
+                        panel.inherit_view_options(&panels[active]);
                         panels.push(panel);
                         Some(new_idx)
                     } else {
@@ -8027,7 +8042,7 @@ type TabSig = (
     Option<i32>,
 );
 type GroupSig = (String, String, u8);
-type ViewSig = (Vec<TabSig>, u8, Vec<GroupSig>);
+type ViewSig = (Vec<TabSig>, u8, bool, Vec<GroupSig>);
 type WorkspaceSig = (Vec<ViewSig>, SidebarSectionsState);
 fn workspace_signature(ws: &WorkspaceState) -> WorkspaceSig {
     let panels = ws
@@ -8060,7 +8075,7 @@ fn workspace_signature(ws: &WorkspaceState) -> WorkspaceSig {
                 .iter()
                 .map(|g| (g.id.clone(), g.name.clone(), g.color_slot))
                 .collect();
-            (tabs, p.tab_bar_mode, groups)
+            (tabs, p.tab_bar_mode, p.sticky_preview, groups)
         })
         .collect();
     (panels, ws.sidebar_sections)
@@ -8531,8 +8546,7 @@ fn delete_failure_notice(path: &Path, lang: Lang, kind: Option<std::io::ErrorKin
     })
 }
 
-/// Shared source of truth for deletions and renames refused by a
-/// Windows lock. The diagnostic is only triggered AFTER the actual failure.
+/// Identify the program holding a Windows lock after a sharing conflict.
 fn locked_item_notice(path: &Path, lang: Lang) -> Option<String> {
     let lock = favnyr_core::process_lock::diagnose(path)?;
     Some(i18n::item_in_use(
@@ -8541,6 +8555,12 @@ fn locked_item_notice(path: &Path, lang: Lang) -> Option<String> {
         &lock.processes,
         lock.truncated,
     ))
+}
+
+// The lock can clear between the failed operation and owner lookup.
+fn move_locked_notice(path: &Path, lang: Lang) -> String {
+    locked_item_notice(path, lang)
+        .unwrap_or_else(|| i18n::item_in_use(lang, &path_notice_name(path), &[], false))
 }
 
 /// Opens the menu to the keyboard, with nothing highlighted yet.
@@ -12916,7 +12936,7 @@ fn split_with_tab(
     let inherited_mode = panels[target_panel].tab_bar_mode;
     let inherited_vbar = panels[target_panel].vbar_user_w;
     let mut panel = Panel::from_tab(tab, inherited_cols, inherited_mode, inherited_vbar);
-    panel.tab_bar_restore_mode = panels[target_panel].tab_bar_restore_mode;
+    panel.inherit_view_options(&panels[target_panel]);
     if !state
         .layout
         .borrow_mut()
@@ -13643,7 +13663,7 @@ enum Heavy {
 }
 
 /// i18n labels captured (owned → Send) for the thread.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct OpLabels {
     /// Wording of the operation under way, with a `{name}` for the item being
     /// handled. Filled by `running_for` rather than stored ready: a batch
@@ -14117,14 +14137,23 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
             String::new(),
             String::new(),
         );
+        let mut refused = false;
         let mut sizes = Vec::with_capacity(items.len());
         let mut total = 0u64;
         for (src, _, _) in &items {
-            if is_cancelled() {
-                cancelled = true;
-                break;
-            }
-            let sz = ops::path_size(src);
+            let sz = match ops::transfer_size(src, kind == 1, &is_cancelled) {
+                Ok(size) => size,
+                Err(ops::ScanError::Cancelled) => {
+                    cancelled = true;
+                    break;
+                }
+                Err(ops::ScanError::Locked(path)) => {
+                    failure_notice = Some(move_locked_notice(&path, lang));
+                    had_error = true;
+                    refused = true;
+                    break;
+                }
+            };
             sizes.push(sz);
             total += sz;
             if last.elapsed() >= Duration::from_millis(80) {
@@ -14145,8 +14174,8 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
         // The scan has measured everything; nothing is written when the
         // destination cannot hold it. Asked once, after a walk that already
         // visited every source, so the answer costs nothing next to it.
-        let mut refused = false;
         if !cancelled
+            && !refused
             && let Some(message) = destination_too_small(
                 &favnyr_core::places::drives(),
                 &items,
@@ -14176,6 +14205,11 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                 // fallback to permanent deletion. Both failing → skip
                 // the item (never copy over a target that wasn't removed).
                 if *placement == Placement::Replace && target.exists() {
+                    if kind == 1 && favnyr_core::process_lock::check_move(src).is_err() {
+                        had_error = true;
+                        failure_notice.get_or_insert_with(|| move_locked_notice(src, lang));
+                        continue;
+                    }
                     if let Err(err) = ops::trash(target).or_else(|_| ops::permanent_delete(target))
                     {
                         had_error = true;
@@ -14240,6 +14274,13 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                         &mut |path, err| {
                             skipped_here += 1;
                             error!(error = %err, path = %path.display(), "merge: entry skipped");
+                            if moving
+                                && let favnyr_core::Error::Io(io) = err
+                                && favnyr_core::process_lock::is_sharing_violation(io)
+                            {
+                                failure_notice
+                                    .get_or_insert_with(|| move_locked_notice(path, lang));
+                            }
                             if first_skipped.is_none() {
                                 first_skipped = Some((path.to_path_buf(), file_error_kind(err)));
                             }
@@ -14296,8 +14337,8 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                 }
                 if kind == 1 {
                     // Move: fast rename, otherwise copy+delete.
-                    match std::fs::rename(src, target) {
-                        Ok(()) => {
+                    match ops::rename_for_move(src, target) {
+                        Ok(true) => {
                             done += sizes.get(i).copied().unwrap_or(0);
                             record_completed_target(&completed_targets, target);
                             deliver_op_event(
@@ -14309,7 +14350,12 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                                 },
                             );
                         }
-                        Err(_) => {
+                        Err(err) => {
+                            had_error = true;
+                            error!(error = %err, src = %src.display(), "move blocked by sharing violation");
+                            failure_notice.get_or_insert_with(|| move_locked_notice(src, lang));
+                        }
+                        Ok(false) => {
                             let mut skipped_here = 0_usize;
                             let copied = ops::copy_tree_progress(
                                 src,
@@ -19631,7 +19677,7 @@ fn build_panels(ws: WorkspaceState, group_name: &str) -> (Vec<Panel>, LayoutNode
             ps.tab_bar_mode,
             ps.vbar_width,
         );
-        panel.tab_bar_restore_mode = ps.tab_bar_restore_mode.min(2);
+        panel.restore_view_options(ps);
         panel.repair_group_names(group_name);
         panels.push(panel);
     }
@@ -20173,6 +20219,51 @@ mod tests {
         };
         let index = book.open_after_active(PathBuf::from("folder02"), display);
         assert_eq!(book.tabs[index].item_arrangement, ItemArrangement::Grid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_refuses_the_batch_before_replacing_any_target() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("favnyr-locked-move-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let first = dir.join("first");
+        let first_target = dir.join("first-target");
+        let source = dir.join("open");
+        let target = dir.join("existing");
+        std::fs::write(&first, b"first").unwrap();
+        std::fs::write(&source, b"source").unwrap();
+        std::fs::write(&target, b"original").unwrap();
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&source)
+            .unwrap();
+        let completed_targets = Arc::new(Mutex::new(Vec::new()));
+        let op_deliveries = Arc::new(Mutex::new(VecDeque::new()));
+        run_heavy(
+            Heavy::Move(vec![
+                (first.clone(), first_target.clone(), Placement::Free),
+                (source.clone(), target.clone(), Placement::Replace),
+            ]),
+            HeavyRuntime {
+                op_id: 1,
+                weak: Default::default(),
+                cancel: Default::default(),
+                lang: Lang::En,
+                labels: Default::default(),
+                op_deliveries: op_deliveries.clone(),
+                completed_targets: completed_targets.clone(),
+            },
+        );
+        assert!(completed_targets.lock().unwrap().is_empty());
+        assert!(op_deliveries.lock().unwrap().is_empty());
+        assert!(!first_target.exists());
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(source).unwrap(), b"source");
+        assert_eq!(std::fs::read(target).unwrap(), b"original");
+        drop(handle);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A transfer is stopped before it writes only when the destination
@@ -23504,6 +23595,18 @@ mod tests {
     }
 
     #[test]
+    fn sticky_preview_round_trips_independently_for_each_view() {
+        let mut saved = ws(vec![panel(vec![tab("left")]), panel(vec![tab("right")])]);
+        let original = saved.clone();
+        saved.panels[1].sticky_preview = true;
+        assert!(workspaces_differ(&original, &saved));
+        let stored = toml::to_string(&saved).unwrap();
+        let (panels, _, _) = build_panels(toml::from_str(&stored).unwrap(), "Group");
+        assert!(!panel_to_state(&panels[0]).sticky_preview);
+        assert!(panel_to_state(&panels[1]).sticky_preview);
+    }
+
+    #[test]
     fn grid_state_changes_are_part_of_the_workspace_signature() {
         let original = ws(vec![panel(vec![tab("folder01")])]);
         let mut changed = original.clone();
@@ -23574,6 +23677,7 @@ mod tests {
         saved.active_tab = 1;
         saved.tab_bar_mode = 2;
         saved.vbar_width = 170.0;
+        saved.sticky_preview = true;
         saved.tabs[0].item_arrangement = ItemArrangement::Grid;
         saved.tabs[0].zoom = Some(5);
         saved.tabs[0].grid_zoom = Some(3);
@@ -23652,6 +23756,7 @@ mod tests {
             tab_bar_mode: 0,
             tab_bar_restore_mode: 0,
             vbar_width: 0.0,
+            sticky_preview: false,
         }
     }
 

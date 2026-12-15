@@ -236,6 +236,7 @@ mod tests {
             tab_bar_mode: 2,
             tab_bar_restore_mode: 2,
             vbar_width: 137.5,
+            sticky_preview: false,
         };
         let group = view
             .tab_groups

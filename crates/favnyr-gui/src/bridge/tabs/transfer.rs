@@ -196,7 +196,7 @@ pub(in crate::bridge) fn split_batch(
     );
     panel.tabs.selection = selection;
     panel.tabs.reconcile_selection();
-    panel.tab_bar_restore_mode = source.tab_bar_restore_mode;
+    panel.inherit_view_options(source);
     panels.push(panel);
     *layout = next_layout;
     Some(index)
@@ -422,6 +422,8 @@ mod tests {
                 for target in [0, 1] {
                     let mut panels = vec![panel(3, 1, mode), panel(1, 0, 0)];
                     panels[0].tab_bar_restore_mode = 2;
+                    *panels[0].sticky_preview.get_mut() =
+                        Some(crate::bridge::preview::Sticky::new());
                     let before = ids(&panels);
                     let saved = panel_to_state(&panels[0]);
                     let mut layout = LayoutNode::row_chain(&[1.0, 1.0]);
@@ -434,6 +436,7 @@ mod tests {
                     assert_eq!(panels[moved].columns, saved.columns);
                     assert_eq!(panels[moved].tab_bar_mode, mode);
                     assert_eq!(panels[moved].tab_bar_restore_mode, 2);
+                    assert!(panel_to_state(&panels[moved]).sticky_preview);
                     assert_eq!(panels[moved].vbar_user_w, 137.0);
                     assert!(layout.is_valid_for(3));
                 }
