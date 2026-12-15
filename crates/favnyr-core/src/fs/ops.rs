@@ -1936,7 +1936,7 @@ mod tests {
                 &mut |_| panic!("existing target discarded"),
                 &|| false,
             ).unwrap();
-            assert_eq!(skipped, [file.clone()]);
+            assert_eq!(skipped, std::slice::from_ref(&file));
             assert_eq!(std::fs::read(&file).unwrap(), b"source");
             if replace {
                 assert_eq!(std::fs::read(&target).unwrap(), b"original");
