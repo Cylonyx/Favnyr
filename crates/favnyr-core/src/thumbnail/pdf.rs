@@ -5,8 +5,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Thumbnail;
-use super::decode::downscale;
 use super::tools::{TOOL_TIMEOUT, no_console, run_bounded, run_bounded_output};
+use image::{DynamicImage, RgbImage};
 
 /// Thumbnail of a PDF's 1st page via the **poppler** tools (`pdftoppm` then
 /// `pdftocairo`), using optional installed executables.
@@ -17,10 +17,10 @@ pub fn from_pdf(path: &Path, max_px: u32) -> Option<Thumbnail> {
 }
 
 /// Renders page `page` of a PDF, counted from 0, with its larger side bounded
-/// by `max_px`. Both tools write `<prefix>.png` with `-singlefile`. `None` for
+/// by `max_px`. Returns `None` for
 /// a page past the end, as for any other failure.
 pub fn from_pdf_page(path: &Path, page: u32, max_px: u32) -> Option<Thumbnail> {
-    render(path, page, &["-scale-to", &max_px.to_string()], max_px)
+    render(path, page, &["-scale-to", &max_px.to_string()], max_px).map(thumbnail)
 }
 
 /// A crop measured in pixels of the page at the requested render scale.
@@ -35,6 +35,15 @@ pub struct PdfRegion {
 }
 
 pub fn from_pdf_region(path: &Path, page: u32, region: PdfRegion) -> Option<Thumbnail> {
+    render_region(path, page, region).map(thumbnail)
+}
+
+/// Keep Poppler's native RGB layout for display buffers without alpha.
+pub fn pdf_region_rgb(path: &Path, page: u32, region: PdfRegion) -> Option<RgbImage> {
+    render_region(path, page, region).map(DynamicImage::into_rgb8)
+}
+
+fn render_region(path: &Path, page: u32, region: PdfRegion) -> Option<DynamicImage> {
     render(
         path,
         page,
@@ -54,10 +63,10 @@ pub fn from_pdf_region(path: &Path, page: u32, region: PdfRegion) -> Option<Thum
         ],
         region.width.max(region.height),
     )
-    .filter(|image| image.width == region.width && image.height == region.height)
+    .filter(|image| image.width() == region.width && image.height() == region.height)
 }
 
-fn render(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<Thumbnail> {
+fn render(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<DynamicImage> {
     // Strict filter: `generate` routes ALL `Document`s here; only PDF has a
     // render (avoids launching poppler on a .txt/.docx).
     if !is_pdf(path) {
@@ -87,7 +96,13 @@ fn render(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<Thumbnai
         std::fs::read(&png)
             .ok()
             .and_then(|bytes| image::load_from_memory(&bytes).ok())
-            .map(|img| downscale(img, max_px))
+            .map(|img| {
+                if img.width().max(img.height()) > max_px {
+                    img.thumbnail(max_px, max_px)
+                } else {
+                    img
+                }
+            })
     } else {
         None
     };
@@ -95,7 +110,7 @@ fn render(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<Thumbnai
     result
 }
 
-fn render_ppm(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<Thumbnail> {
+fn render_ppm(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<DynamicImage> {
     let max_px = max_px as usize;
     let limit = max_px
         .checked_mul(max_px)?
@@ -106,11 +121,11 @@ fn render_ppm(path: &Path, page: u32, args: &[&str], max_px: u32) -> Option<Thum
         TOOL_TIMEOUT,
         limit,
     )?;
-    output.complete.then(|| decode_ppm(&output.bytes, max_px))?
+    output.complete.then(|| decode_ppm(output.bytes, max_px))?
 }
 
 // pdftoppm writes a three-line P6 header followed by uncompressed RGB.
-fn decode_ppm(bytes: &[u8], max_px: usize) -> Option<Thumbnail> {
+fn decode_ppm(mut bytes: Vec<u8>, max_px: usize) -> Option<DynamicImage> {
     let mut parts = bytes.splitn(4, |&byte| byte == b'\n');
     if parts.next()? != b"P6" {
         return None;
@@ -128,15 +143,17 @@ fn decode_ppm(bytes: &[u8], max_px: usize) -> Option<Thumbnail> {
     if rgb.len() != pixels.checked_mul(3)? {
         return None;
     }
-    let mut rgba = Vec::with_capacity(pixels.checked_mul(4)?);
-    for pixel in rgb.chunks_exact(3) {
-        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+    let header = bytes.len() - rgb.len();
+    bytes.drain(..header);
+    RgbImage::from_raw(width, height, bytes).map(DynamicImage::ImageRgb8)
+}
+
+fn thumbnail(image: DynamicImage) -> Thumbnail {
+    Thumbnail {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_rgba8().into_raw(),
     }
-    Some(Thumbnail {
-        width,
-        height,
-        rgba,
-    })
 }
 
 /// Number of pages of a PDF, read by `pdfinfo` from the same Poppler tools.
@@ -180,6 +197,16 @@ fn pdf_command(tool: &str, pdf: &Path, number: u32, args: &[&str]) -> Command {
     cmd
 }
 
+/// Export a private document copy with an isolated LibreOffice profile.
+#[cfg(not(windows))]
+pub fn export_office_pdf(program: &str, directory: &Path, profile: &str, filename: &str) -> bool {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(directory)
+        .arg(format!("-env:UserInstallation={profile}"))
+        .args(["--headless", "--norestore", "--convert-to", "pdf", filename]);
+    run_bounded(cmd, TOOL_TIMEOUT).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,10 +222,12 @@ mod tests {
     #[test]
     fn the_raw_poppler_preview_reads_exactly_the_declared_pixels() {
         let raster = b"P6\n2 1\n255\n\n\0\xfe\x01\x02\x03";
-        let image = decode_ppm(raster, 2).unwrap();
+        let pixels = decode_ppm(raster.to_vec(), 2).unwrap();
+        assert_eq!(pixels.as_rgb8().unwrap().as_raw(), &[10, 0, 254, 1, 2, 3]);
+        let image = thumbnail(pixels);
         assert_eq!((image.width, image.height), (2, 1));
         assert_eq!(image.rgba, [10, 0, 254, 255, 1, 2, 3, 255]);
-        assert!(decode_ppm(raster, 1).is_none());
-        assert!(decode_ppm(&raster[..raster.len() - 1], 2).is_none());
+        assert!(decode_ppm(raster.to_vec(), 1).is_none());
+        assert!(decode_ppm(raster[..raster.len() - 1].to_vec(), 2).is_none());
     }
 }

@@ -14140,20 +14140,61 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
         let mut refused = false;
         let mut sizes = Vec::with_capacity(items.len());
         let mut total = 0u64;
-        for (src, _, _) in &items {
-            let sz = match ops::transfer_size(src, kind == 1, &is_cancelled) {
-                Ok(size) => size,
-                Err(ops::ScanError::Cancelled) => {
-                    cancelled = true;
-                    break;
+        // Keep sizes and destinations aligned, excluding locked sources
+        // before checking free space or replacing any existing targets.
+        let mut ready = Vec::with_capacity(items.len());
+        // One budget across the scan, replacement check and rename. A batch
+        // must never wait behind a locked item.
+        let single_move = kind == 1 && items.len() == 1;
+        let mut delays = [250, 500, 1000, 2000].into_iter();
+        let retry_lock = |src: &Path, delays: &mut std::array::IntoIter<u64, 4>| {
+            if !single_move || !src.is_file() {
+                return false;
+            }
+            let Some(ms) = delays.next() else {
+                return false;
+            };
+            let until = Instant::now() + Duration::from_millis(ms);
+            while !is_cancelled() && Instant::now() < until {
+                if shown() {
+                    push_op(
+                        &weak,
+                        op_id,
+                        OP_SCAN,
+                        true,
+                        0.0,
+                        labels.running_for(src),
+                        i18n::tr(lang, "op_waiting_for_file"),
+                        String::new(),
+                    );
                 }
-                Err(ops::ScanError::Locked(path)) => {
-                    failure_notice = Some(move_locked_notice(&path, lang));
-                    had_error = true;
-                    refused = true;
-                    break;
+                std::thread::sleep(
+                    until
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(80)),
+                );
+            }
+            true
+        };
+        'scan: for item in items {
+            let sz = loop {
+                match ops::transfer_size(&item.0, kind == 1, &is_cancelled) {
+                    Ok(size) => break size,
+                    Err(ops::ScanError::Cancelled) => {
+                        cancelled = true;
+                        break 'scan;
+                    }
+                    Err(ops::ScanError::Locked(path)) => {
+                        if path == item.0 && retry_lock(&path, &mut delays) {
+                            continue;
+                        }
+                        failure_notice.get_or_insert_with(|| move_locked_notice(&path, lang));
+                        had_error = true;
+                        continue 'scan;
+                    }
                 }
             };
+            ready.push(item);
             sizes.push(sz);
             total += sz;
             if last.elapsed() >= Duration::from_millis(80) {
@@ -14171,11 +14212,12 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
             }
         }
 
+        let items = ready;
         // The scan has measured everything; nothing is written when the
         // destination cannot hold it. Asked once, after a walk that already
         // visited every source, so the answer costs nothing next to it.
         if !cancelled
-            && !refused
+            && !items.is_empty()
             && let Some(message) = destination_too_small(
                 &favnyr_core::places::drives(),
                 &items,
@@ -14194,7 +14236,7 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
         let transfer_start = Instant::now();
         let mut transfer = TransferMeter::new();
         if !cancelled && !refused {
-            for (i, (src, target, placement)) in items.iter().enumerate() {
+            'transfer: for (i, (src, target, placement)) in items.iter().enumerate() {
                 if is_cancelled() {
                     cancelled = true;
                     break;
@@ -14205,10 +14247,17 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                 // fallback to permanent deletion. Both failing → skip
                 // the item (never copy over a target that wasn't removed).
                 if *placement == Placement::Replace && target.exists() {
-                    if kind == 1 && favnyr_core::process_lock::check_move(src).is_err() {
+                    while kind == 1 && favnyr_core::process_lock::check_move(src).is_err() {
+                        if retry_lock(src, &mut delays) {
+                            if is_cancelled() {
+                                cancelled = true;
+                                break 'transfer;
+                            }
+                            continue;
+                        }
                         had_error = true;
                         failure_notice.get_or_insert_with(|| move_locked_notice(src, lang));
-                        continue;
+                        continue 'transfer;
                     }
                     if let Err(err) = ops::trash(target).or_else(|_| ops::permanent_delete(target))
                     {
@@ -14337,7 +14386,28 @@ fn run_heavy(work: Heavy, runtime: HeavyRuntime) {
                 }
                 if kind == 1 {
                     // Move: fast rename, otherwise copy+delete.
-                    match ops::rename_for_move(src, target) {
+                    let renamed = loop {
+                        // A different file may have arrived while we waited.
+                        if delays.len() < 4 && target.symlink_metadata().is_ok() {
+                            had_error = true;
+                            first_skipped =
+                                Some((target.clone(), Some(std::io::ErrorKind::AlreadyExists)));
+                            continue 'transfer;
+                        }
+                        match ops::rename_for_move(src, target) {
+                            Err(err)
+                                if favnyr_core::process_lock::is_sharing_violation(&err)
+                                    && retry_lock(src, &mut delays) =>
+                            {
+                                if is_cancelled() {
+                                    cancelled = true;
+                                    break 'transfer;
+                                }
+                            }
+                            result => break result,
+                        }
+                    };
+                    match renamed {
                         Ok(true) => {
                             done += sizes.get(i).copied().unwrap_or(0);
                             record_completed_target(&completed_targets, target);
@@ -20222,13 +20292,93 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn move_locked_pdf(case: &str, on_wait: impl FnOnce(&Path, &AtomicBool) + Send) {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("favnyr-move-{case}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("open.pdf");
+        let target = dir.join("moved.pdf");
+        std::fs::write(&source, b"document").unwrap();
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&source)
+            .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let target = &target;
+            let flag = &cancel;
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                on_wait(target, flag);
+                drop(handle);
+            });
+            run_heavy(
+                Heavy::Move(vec![(source.clone(), target.clone(), Placement::Free)]),
+                HeavyRuntime {
+                    op_id: 1,
+                    weak: Default::default(),
+                    cancel: cancel.clone(),
+                    lang: Lang::En,
+                    labels: Default::default(),
+                    op_deliveries: Default::default(),
+                    completed_targets: Default::default(),
+                },
+            );
+        });
+        if case == "released" {
+            assert!(!source.exists());
+            assert_eq!(std::fs::read(target).unwrap(), b"document");
+        } else {
+            assert_eq!(std::fs::read(source).unwrap(), b"document");
+            if case == "occupied" {
+                assert_eq!(std::fs::read(target).unwrap(), b"other");
+            } else {
+                assert!(!target.exists());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
     #[test]
-    fn locked_move_refuses_the_batch_before_replacing_any_target() {
+    fn locked_move_retries_a_single_pdf() {
+        move_locked_pdf("released", |_, _| {});
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_cancelled_while_waiting() {
+        move_locked_pdf("cancelled", |_, flag| flag.store(true, Ordering::Relaxed));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_preserves_a_new_destination() {
+        move_locked_pdf("occupied", |target, _| {
+            std::fs::write(target, b"other").unwrap()
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_leaves_a_persistently_locked_file_in_place() {
+        move_locked_pdf("persistent", |_, _| {
+            std::thread::sleep(Duration::from_secs(5))
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_skips_only_the_locked_item_and_preserves_its_target() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = std::env::temp_dir().join(format!("favnyr-locked-move-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let first = dir.join("first");
         let first_target = dir.join("first-target");
+        let last = dir.join("last");
+        let last_target = dir.join("last-target");
+        std::fs::write(&last, b"last").unwrap();
         let source = dir.join("open");
         let target = dir.join("existing");
         std::fs::write(&first, b"first").unwrap();
@@ -20245,6 +20395,7 @@ mod tests {
             Heavy::Move(vec![
                 (first.clone(), first_target.clone(), Placement::Free),
                 (source.clone(), target.clone(), Placement::Replace),
+                (last.clone(), last_target.clone(), Placement::Free),
             ]),
             HeavyRuntime {
                 op_id: 1,
@@ -20256,10 +20407,15 @@ mod tests {
                 completed_targets: completed_targets.clone(),
             },
         );
-        assert!(completed_targets.lock().unwrap().is_empty());
-        assert!(op_deliveries.lock().unwrap().is_empty());
-        assert!(!first_target.exists());
-        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(
+            *completed_targets.lock().unwrap(),
+            [first_target.clone(), last_target.clone()]
+        );
+        assert_eq!(op_deliveries.lock().unwrap().len(), 2);
+        assert!(!first.exists());
+        assert!(!last.exists());
+        assert_eq!(std::fs::read(first_target).unwrap(), b"first");
+        assert_eq!(std::fs::read(last_target).unwrap(), b"last");
         assert_eq!(std::fs::read(source).unwrap(), b"source");
         assert_eq!(std::fs::read(target).unwrap(), b"original");
         drop(handle);

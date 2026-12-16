@@ -67,6 +67,9 @@ export enum PreviewPhase { generic, opening-pdf, rendering-page }
 // views, so replacing a rendered image never rewrites a `PanelView` and the
 // row repeater that reads it.
 export struct PreviewView {
+    // State 5 hosts the Windows preview handler for this request.
+    native-path: string,
+    native-id: int,
     // Name of the previewed file.
     title: string,
     // Stands for the file's path: another value is another file, started
@@ -80,6 +83,9 @@ export struct PreviewView {
     image: image,
     preloading-page: bool,
     page-image: image,
+    page-bands: [image],
+    page-raster-width: int,
+    page-raster-height: int,
     detail-image: image,
     detail-region: PdfRegion,
     text: string,

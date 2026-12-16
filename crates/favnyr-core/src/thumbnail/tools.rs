@@ -2,8 +2,7 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Command names shared by model previews and the archive recipes in the GUI.
@@ -23,9 +22,6 @@ pub const SEVEN_ZIP_PROGRAMS: &[&str] = &[
 /// handful of such files would starve it entirely. Generous for real content ,
 /// extracting one frame after an input seek takes well under a second.
 pub(super) const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How often the bounded wait checks whether the tool has finished.
-const TOOL_POLL: Duration = Duration::from_millis(25);
 
 /// Runs `cmd` and returns its standard output, killing the child if it outlives
 /// [`TOOL_TIMEOUT`]. `None` if it failed, was killed, or could not start.
@@ -57,56 +53,49 @@ pub(super) fn run_bounded_output(
         .stderr(Stdio::null());
     let mut child = cmd.spawn().ok()?;
     let mut pipe = child.stdout.take()?;
-    let capped = Arc::new(AtomicBool::new(false));
-    let drain_capped = Arc::clone(&capped);
-    let drain = std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        let mut chunk = [0u8; 8192];
-        loop {
-            let read = pipe.read(&mut chunk).ok()?;
-            if read == 0 {
-                return Some(buffer);
-            }
-            let remaining = max_output.saturating_sub(buffer.len());
-            buffer.extend_from_slice(&chunk[..read.min(remaining)]);
-            if read > remaining {
-                drain_capped.store(true, Ordering::Release);
-                return Some(buffer);
-            }
-        }
-    });
     let deadline = Instant::now() + limit;
-    let status = loop {
-        if capped.load(Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Some(ToolOutput {
-                bytes: drain.join().ok()??,
-                complete: false,
-            });
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = drain.join();
-                return None;
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let complete = loop {
+            let Ok(read) = pipe.read(&mut chunk) else {
+                return;
+            };
+            if read == 0 {
+                break true;
             }
-            Ok(None) => std::thread::sleep(TOOL_POLL),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = drain.join();
-                return None;
+            let remaining = max_output - bytes.len();
+            bytes.extend_from_slice(&chunk[..read.min(remaining)]);
+            if read > remaining {
+                break false;
+            }
+        };
+        let _ = send.send(ToolOutput { bytes, complete });
+    });
+
+    let output = receive
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok();
+    if output.as_ref().is_some_and(|out| out.complete) {
+        // A tool can close stdout before it exits. Keep the original deadline.
+        let mut delay = Duration::from_micros(100);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return if status.success() { output } else { None },
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(
+                        delay.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                    delay = (delay * 2).min(Duration::from_millis(25));
+                }
+                _ => break,
             }
         }
-    };
-    let bytes = drain.join().ok()??;
-    status.success().then_some(ToolOutput {
-        bytes,
-        complete: !capped.load(Ordering::Acquire),
-    })
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    output.filter(|out| !out.complete)
 }
 
 /// On Windows, prevents a **console window** from opening (a "DOS" flash)
@@ -134,6 +123,30 @@ mod tests {
         assert!(run_bounded(cmd, Duration::from_millis(200)).is_none());
         // Killed on the deadline rather than waited out.
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn closing_stdout_does_not_bypass_the_deadline_or_exit_status() {
+        let mut slow = Command::new("sh");
+        slow.args(["-c", "exec 1>&-; exec sleep 30"]);
+        let started = Instant::now();
+        assert!(run_bounded(slow, Duration::from_millis(200)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let mut failed = Command::new("sh");
+        failed.args(["-c", "echo partial; exit 1"]);
+        assert!(run_bounded(failed, Duration::from_secs(5)).is_none());
+    }
+
+    #[test]
+    fn only_output_beyond_the_limit_is_truncated() {
+        for (limit, expected, complete) in [(3, "rea", false), (6, "ready\n", true)] {
+            let mut cmd = Command::new("echo");
+            cmd.arg("ready");
+            let out = run_bounded_output(cmd, Duration::from_secs(5), limit).unwrap();
+            assert_eq!(out.bytes, expected.as_bytes());
+            assert_eq!(out.complete, complete);
+        }
     }
 
     #[test]

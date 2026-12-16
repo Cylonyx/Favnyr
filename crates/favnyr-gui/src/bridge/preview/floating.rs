@@ -56,6 +56,8 @@ fn open(
     }
 
     let window = FloatingPreviewWindow::new()?;
+    #[cfg(windows)]
+    office::install(&window);
     let owner_weak = owner.as_weak();
     window.on_open_file(move || {
         let Some(owner) = owner_weak.upgrade() else {
@@ -330,8 +332,22 @@ mod tests {
             assert_eq!(latest.file, file);
 
             preview.deliveries.lock().unwrap().extend([
-                read(latest, 1024, &preview.pdf_cache, |_| {}),
-                read(old, 1024, &preview.pdf_cache, |_| {}),
+                read(
+                    latest,
+                    slint::PhysicalSize::new(1024, 768),
+                    &preview.pdf_cache,
+                    #[cfg(not(windows))]
+                    None,
+                    |_| {},
+                ),
+                read(
+                    old,
+                    slint::PhysicalSize::new(1024, 768),
+                    &preview.pdf_cache,
+                    #[cfg(not(windows))]
+                    None,
+                    |_| {},
+                ),
             ]);
             apply_deliveries(&owner, &state);
             let window = preview

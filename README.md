@@ -80,7 +80,7 @@ In manual order mode, drop before or after an item to reposition the selection. 
 
 **Search.** Start typing to narrow a folder by name, or press Ctrl+F for the search bar, which can extend the search to subfolders.
 
-**Quick preview.** Press Space on a file, or right-click it and choose **Open preview**, to see it read-only in a tab of its own. Word documents (`.docx`) show searchable text without page formatting or images. Excel workbooks (`.xlsx`) show searchable rows and columns from visible worksheets. AutoCAD drawings (`.dwg`) show the saved preview image when available. Use **−**, **Fit**, or **+** to change the zoom. The mouse wheel zooms a PDF around the pointer, and Ctrl+wheel does the same for images. Drag a zoomed image or page to pan it. Enter a page number in the PDF pager and press Enter to jump there.
+**Quick preview.** Press Space on a file, or right-click it and choose **Open preview**, to see it read-only in a tab of its own. On Windows, Word documents (`.docx`) and Excel workbooks (`.xlsx`) use their registered preview handlers. On Linux, install LibreOffice Writer for Word or Calc for Excel, plus Poppler (`poppler-utils`), to preview formatted pages with zoom and page navigation. AutoCAD drawings (`.dwg`) show the saved preview image when available. Use **−**, **Fit**, or **+** to change the zoom. The mouse wheel zooms a PDF around the pointer, and Ctrl+wheel does the same for images. Drag a zoomed image or page to pan it. Enter a page number in the PDF pager and press Enter to jump there.
 
 **Sticky preview.** Click the preview button beside the address bar to show the selected file on the right. Drag the divider to resize the preview. Click the highlighted button again or use **×** to close it. Favnyr remembers the setting for each view in your workspace.
 
@@ -245,7 +245,7 @@ Then the build dependencies:
 - Arch -> `sudo pacman -S --needed base-devel fontconfig`
 
 Optionally install `ffmpeg` for video thumbnails, `poppler-utils` for PDF
-thumbnails, and a recent 7-Zip (`7zz` or `7z`) for embedded 3D thumbnails and
+thumbnails, LibreOffice Writer or Calc with Poppler for DOCX or XLSX previews, and a recent 7-Zip (`7zz` or `7z`) for embedded 3D thumbnails and
 the advanced compression and extraction recipes (ready-made commands).
 
 ### Build and run

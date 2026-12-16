@@ -1,7 +1,8 @@
 use super::*;
 use crate::PdfRegion;
 use favnyr_core::thumbnail::PdfRegion as RenderRegion;
-use slint::{Rgba8Pixel, SharedPixelBuffer};
+#[cfg(any(not(windows), test))]
+use slint::SharedPixelBuffer;
 
 #[derive(Default)]
 pub(super) struct Renders {
@@ -9,11 +10,23 @@ pub(super) struct Renders {
     deliveries: Arc<Mutex<Vec<Detail>>>,
 }
 
+pub(super) struct Pending {
+    region: PdfRegion,
+    sharp: Option<pdf::Sharp>,
+}
+
+enum Pixels {
+    Rgba(pdf::Raster),
+    #[cfg(not(windows))]
+    Rgb(SharedPixelBuffer<slint::Rgb8Pixel>),
+    Bands(Vec<pdf::Raster>),
+}
+
 struct Detail {
     tab: TabId,
     revision: u64,
     region: PdfRegion,
-    pixels: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    pixels: Option<Pixels>,
 }
 
 pub(super) fn request(
@@ -38,7 +51,10 @@ pub(super) fn request(
         }) else {
             return false;
         };
-        shown.pending_detail = Some(region);
+        shown.pending_detail = Some(Pending {
+            region,
+            sharp: None,
+        });
         !std::mem::replace(&mut shown.view.rendering_detail, true)
     };
     start(window, state, job.tab);
@@ -58,7 +74,7 @@ fn valid(region: &PdfRegion) -> bool {
 
 // Keep the full page only in the visible preview, never in the eight-page
 // thumbnail cache. Use the same worker and size limit as deeper zooms.
-pub(super) fn preload(shown: &mut Shown) {
+pub(super) fn preload(shown: &mut Shown, sharp: Option<pdf::Sharp>) {
     let size = shown.view.image.size();
     let edge = size.width.max(size.height);
     if edge == 0 || edge >= 4096 {
@@ -67,12 +83,15 @@ pub(super) fn preload(shown: &mut Shown) {
     let scale = |n: u32| ((n * 4096 + edge / 2) / edge).max(1) as i32;
     let width = scale(size.width);
     let height = scale(size.height);
-    shown.pending_detail = Some(PdfRegion {
-        page_width: width,
-        page_height: height,
-        width,
-        height,
-        ..Default::default()
+    shown.pending_detail = Some(Pending {
+        sharp,
+        region: PdfRegion {
+            page_width: width,
+            page_height: height,
+            width,
+            height,
+            ..Default::default()
+        },
     });
     shown.view.preloading_page = true;
 }
@@ -82,26 +101,36 @@ pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
     if state.pdf_detail.running.borrow().contains(&tab) {
         return;
     }
-    let (file, page, revision, region) = {
+    #[cfg(not(windows))]
+    let office_pdf;
+    let (file, page, revision, Pending { region, sharp }) = {
         let mut shown = state.shown.borrow_mut();
         let Some(shown) = shown.get_mut(&tab) else {
             return;
         };
-        let Some(region) = shown.pending_detail.take() else {
+        let Some(pending) = shown.pending_detail.take() else {
             return;
         };
-        (shown.file.clone(), shown.page, shown.revision, region)
+        #[cfg(not(windows))]
+        {
+            office_pdf = shown.office_pdf.clone();
+        }
+        (shown.file.clone(), shown.page, shown.revision, pending)
     };
     let deliveries = state.pdf_detail.deliveries.clone();
     let weak = window.as_weak();
     let spawned = std::thread::Builder::new()
         .name("favnyr-pdf-detail".into())
         .spawn(move || {
-            let pixels = resolve_preview_file(&file)
-                .ok()
-                .and_then(|file| render(&file, page, &region))
-                .map(|pixels| {
-                    SharedPixelBuffer::clone_from_slice(&pixels.rgba, pixels.width, pixels.height)
+            #[cfg(not(windows))]
+            let file = office_pdf.as_ref().map_or(file, |pdf| pdf.path());
+            let pixels = sharp
+                .and_then(|task| task.join().ok().flatten())
+                .filter(|bands| !bands.is_empty())
+                .map(Pixels::Bands)
+                .or_else(|| {
+                    let file = resolve_preview_file(&file).ok()?;
+                    render(&file, page, &region)
                 });
             if let Ok(mut queue) = deliveries.lock() {
                 queue.push(Detail {
@@ -131,7 +160,7 @@ pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
     }
 }
 
-fn render(file: &Path, page: u32, region: &PdfRegion) -> Option<Thumbnail> {
+fn render(file: &Path, page: u32, region: &PdfRegion) -> Option<Pixels> {
     let region = RenderRegion {
         page_width: region.page_width as u32,
         page_height: region.page_height as u32,
@@ -140,13 +169,26 @@ fn render(file: &Path, page: u32, region: &PdfRegion) -> Option<Thumbnail> {
         width: region.width as u32,
         height: region.height as u32,
     };
+    if let Some(image) = pdf::crop(file, page, region) {
+        return Some(Pixels::Rgba(image));
+    }
     #[cfg(windows)]
     {
-        crate::winthumb::pdf_region(file, page, region)
+        let pixels = crate::winthumb::pdf_region(file, page, region)?;
+        Some(Pixels::Rgba(pdf::Raster::clone_from_slice(
+            &pixels.rgba,
+            pixels.width,
+            pixels.height,
+        )))
     }
     #[cfg(not(windows))]
     {
-        thumbnail::from_pdf_region(file, page, region)
+        let pixels = thumbnail::pdf_region_rgb(file, page, region)?;
+        Some(Pixels::Rgb(SharedPixelBuffer::clone_from_slice(
+            pixels.as_raw(),
+            region.width,
+            region.height,
+        )))
     }
 }
 
@@ -198,6 +240,17 @@ fn covers(outer: &PdfRegion, inner: &PdfRegion) -> bool {
         )
 }
 
+impl Pixels {
+    fn image(&self) -> Option<Image> {
+        match self {
+            Self::Rgba(pixels) => Some(Image::from_rgba8(pixels.clone())),
+            #[cfg(not(windows))]
+            Self::Rgb(pixels) => Some(Image::from_rgb8(pixels.clone())),
+            Self::Bands(_) => None,
+        }
+    }
+}
+
 fn apply_detail(state: &State, detail: &Detail) -> bool {
     let mut shown = state.shown.borrow_mut();
     let Some(shown) = shown.get_mut(&detail.tab).filter(|shown| {
@@ -206,31 +259,42 @@ fn apply_detail(state: &State, detail: &Detail) -> bool {
         return false;
     };
     if std::mem::take(&mut shown.view.preloading_page) {
-        if let Some(pixels) = &detail.pixels {
-            shown.view.page_image = Image::from_rgba8(pixels.clone());
+        match &detail.pixels {
+            Some(Pixels::Bands(bands)) => {
+                shown.view.page_raster_width = bands[0].width() as i32;
+                shown.view.page_raster_height = bands.iter().map(|band| band.height() as i32).sum();
+                let images = bands
+                    .iter()
+                    .cloned()
+                    .map(Image::from_rgba8_premultiplied)
+                    .collect::<Vec<_>>();
+                shown.view.page_bands = std::rc::Rc::new(slint::VecModel::from(images)).into();
+            }
+            Some(bitmap) => shown.view.page_image = bitmap.image().unwrap_or_default(),
+            None => {}
         }
         // Publish even on failure so the viewport renderer can take over.
         return true;
     }
-    let Some(pixels) = detail.pixels.as_ref() else {
+    let Some(image) = detail.pixels.as_ref().and_then(Pixels::image) else {
         return false;
     };
     if let Some(pending) = &shown.pending_detail {
-        if pending == &detail.region {
+        if pending.region == detail.region {
             shown.pending_detail = None;
         } else {
             // During a long zoom, show intermediate improvements without
             // dropping the latest request or replacing a sharper crop.
             let edge = |r: &PdfRegion| r.page_width.max(r.page_height);
             if edge(&detail.region) <= edge(&shown.view.detail_region)
-                || !covers(&detail.region, pending)
+                || !covers(&detail.region, &pending.region)
             {
                 return false;
             }
         }
     }
     shown.view.detail_region = detail.region.clone();
-    shown.view.detail_image = Image::from_rgba8(pixels.clone());
+    shown.view.detail_image = image;
     true
 }
 
@@ -254,11 +318,13 @@ mod tests {
                 info: SharedString::new(),
                 content_of: None,
                 revision: 1,
+                #[cfg(not(windows))]
+                office_pdf: None,
                 pending_detail: None,
             };
-            preload(&mut shown);
+            preload(&mut shown, None);
             assert!(shown.view.preloading_page);
-            let region = shown.pending_detail.take().unwrap();
+            let region = shown.pending_detail.take().unwrap().region;
             assert!(valid(&region));
             assert_eq!((region.width, region.height), (4096, 2560));
             assert_eq!((region.page_width, region.page_height), (4096, 2560));
@@ -274,6 +340,53 @@ mod tests {
             detail.revision = 1;
             assert!(apply_detail(&state, &detail));
             assert!(!state.shown.borrow()[&tab].view.preloading_page);
+        });
+    }
+
+    #[test]
+    fn sharp_bands_only_replace_the_matching_preview() {
+        use slint::Model;
+        crate::test_support::run(|| {
+            let state = State::default();
+            let tab = TabId::new();
+            state.shown.borrow_mut().insert(
+                tab,
+                Shown {
+                    file: "plan.pdf".into(),
+                    page: 0,
+                    view: PreviewView {
+                        document: true,
+                        preloading_page: true,
+                        ..Default::default()
+                    },
+                    info: SharedString::new(),
+                    content_of: None,
+                    revision: 2,
+                    #[cfg(not(windows))]
+                    office_pdf: None,
+                    pending_detail: None,
+                },
+            );
+            let mut detail = Detail {
+                tab,
+                revision: 1,
+                region: Default::default(),
+                pixels: Some(Pixels::Bands(vec![
+                    pdf::Raster::new(10, 3),
+                    pdf::Raster::new(10, 4),
+                ])),
+            };
+            assert!(!apply_detail(&state, &detail));
+            assert_eq!(state.shown.borrow()[&tab].view.page_bands.row_count(), 0);
+            detail.revision = 2;
+            assert!(apply_detail(&state, &detail));
+            let shown = state.shown.borrow();
+            let view = &shown[&tab].view;
+            assert!(!view.preloading_page);
+            assert_eq!((view.page_raster_width, view.page_raster_height), (10, 7));
+            assert_eq!(view.page_bands.row_count(), 2);
+            assert_eq!(view.page_bands.row_data(0).unwrap().size().height, 3);
+            assert_eq!(view.page_bands.row_data(1).unwrap().size().height, 4);
         });
     }
 
@@ -306,14 +419,19 @@ mod tests {
                     info: SharedString::new(),
                     content_of: Some((file, 1)),
                     revision: 2,
-                    pending_detail: Some(newer_region.clone()),
+                    #[cfg(not(windows))]
+                    office_pdf: None,
+                    pending_detail: Some(Pending {
+                        region: newer_region.clone(),
+                        sharp: None,
+                    }),
                 },
             );
             let mut detail = Detail {
                 tab,
                 revision: 1,
                 region: newer_region.clone(),
-                pixels: Some(SharedPixelBuffer::new(1, 1)),
+                pixels: Some(Pixels::Rgba(SharedPixelBuffer::new(1, 1))),
             };
             assert!(!apply_detail(&state, &detail));
             detail.revision = 2;
@@ -330,7 +448,10 @@ mod tests {
             };
             assert!(apply_detail(&state, &detail));
             assert_eq!(
-                state.shown.borrow()[&tab].pending_detail.as_ref(),
+                state.shown.borrow()[&tab]
+                    .pending_detail
+                    .as_ref()
+                    .map(|pending| &pending.region),
                 Some(&newer_region)
             );
             assert!(!apply_detail(&state, &detail));
