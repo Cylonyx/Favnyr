@@ -334,7 +334,7 @@ mod tests {
             preview.deliveries.lock().unwrap().extend([
                 read(
                     latest,
-                    1024,
+                    slint::PhysicalSize::new(1024, 768),
                     &preview.pdf_cache,
                     #[cfg(not(windows))]
                     None,
@@ -342,7 +342,7 @@ mod tests {
                 ),
                 read(
                     old,
-                    1024,
+                    slint::PhysicalSize::new(1024, 768),
                     &preview.pdf_cache,
                     #[cfg(not(windows))]
                     None,

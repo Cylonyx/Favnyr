@@ -1337,6 +1337,90 @@ fn pdf_preloads_two_zoom_steps_and_keeps_detail_visible_during_refinement() {
 }
 
 #[test]
+fn pdf_bands_cover_every_row_while_zooming_without_another_render() {
+    crate::test_support::run_with_windows(|windows| {
+        let ui = crate::FloatingPreviewWindow::new().unwrap();
+        let bands = (0..8)
+            .map(|i| {
+                let rows = (i + 1) * 1153 / 8 - i * 1153 / 8;
+                let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(1153, rows);
+                pixels.make_mut_bytes().fill(255);
+                slint::Image::from_rgba8_premultiplied(pixels)
+            })
+            .collect::<Vec<_>>();
+        let requested = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = requested.clone();
+        ui.on_render_pdf_detail(move |_, _, _| seen.set(true));
+        ui.set_preview(crate::PreviewView {
+            state: 1,
+            document: true,
+            image: slint::Image::from_rgb8(slint::SharedPixelBuffer::new(768, 768)),
+            page_bands: slint::ModelRc::new(slint::VecModel::from(bands)),
+            page_raster_width: 1153,
+            page_raster_height: 1153,
+            ..Default::default()
+        });
+        ui.show().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(800., 720.));
+        for step in 0..3 {
+            if step > 0 {
+                ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(400., 360.),
+                    delta_x: 0.,
+                    delta_y: 120.,
+                });
+            }
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            slint::platform::update_timers_and_animations();
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 800 * 720];
+            assert!(!requested.get(), "the bands already cover the visible page");
+            windows.borrow()[0].draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 800);
+            });
+            for y in 120..620 {
+                assert_eq!(pixels[y * 800 + 400].r, 255, "zoom step {step}, row {y}");
+            }
+        }
+    });
+}
+
+#[test]
+fn pdf_large_pane_requests_the_same_crop_again_on_a_new_page() {
+    use std::{cell::RefCell, rc::Rc};
+
+    crate::test_support::run(|| {
+        let ui = crate::FloatingPreviewWindow::new().unwrap();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_render_pdf_detail(move |_, page, region| seen.borrow_mut().push((page, region)));
+        ui.show().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1200., 1080.));
+        let mut view = crate::PreviewView {
+            file_id: 42,
+            state: 1,
+            document: true,
+            pages: 2,
+            image: slint::Image::from_rgb8(slint::SharedPixelBuffer::new(768, 768)),
+            ..Default::default()
+        };
+        for page in 0..2 {
+            view.page = page;
+            ui.set_preview(view.clone());
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            slint::platform::update_timers_and_animations();
+        }
+        let requests = requests.take();
+        let [(0, first), (1, second)] = requests.as_slice() else {
+            panic!("expected one crop per page");
+        };
+        assert_eq!(first, second);
+        assert!(first.page_width > 768);
+    });
+}
+
+#[test]
 fn pdf_zoom_requests_viewport_detail_and_reuses_it_during_short_pans() {
     use std::{cell::RefCell, rc::Rc};
 

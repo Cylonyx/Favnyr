@@ -32,7 +32,9 @@ pub use decode::from_encoded;
 pub use images::{from_image, image_meta, is_image_preview_extension};
 #[cfg(not(windows))]
 pub use pdf::export_office_pdf;
-pub use pdf::{PdfRegion, from_pdf, from_pdf_page, from_pdf_region, pdf_page_count};
+pub use pdf::{
+    PdfRegion, from_pdf, from_pdf_page, from_pdf_region, pdf_page_count, pdf_region_rgb,
+};
 pub use tools::SEVEN_ZIP_PROGRAMS;
 pub use video::{from_video, video_duration_secs};
 

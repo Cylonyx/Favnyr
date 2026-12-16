@@ -384,8 +384,15 @@ export component PreviewPane inherits Rectangle {
     property <int> detail-page-h: max(1, round(root.shown-h / 1phx * root.detail-density));
     property <image> base-image: root.preview.page-image.width > 0
         ? root.preview.page-image : root.preview.image;
-    property <bool> needs-detail: round(root.shown-w / 1phx) > root.base-image.width
-        || round(root.shown-h / 1phx) > root.base-image.height;
+    property <bool> banded: root.preview.page-bands.length > 0;
+    property <bool> needs-detail: round(root.shown-w / 1phx) > (root.banded ? root.preview.page-raster-width : root.base-image.width)
+        || round(root.shown-h / 1phx) > (root.banded ? root.preview.page-raster-height : root.base-image.height);
+
+    // Snap each shared edge once so fractional zoom cannot leave a gap.
+    pure function band-edge(index: int) -> length {
+        let row = floor(index * root.preview.page-raster-height / max(1, root.preview.page-bands.length));
+        return round((root.top + root.shown-h * row / max(1, root.preview.page-raster-height)) / 1phx) * 1phx;
+    }
     // Keep scaling the last crop with the page while its replacement renders.
     property <bool> detail-visible: root.preview.document && !root.preview.busy && root.needs-detail
         && root.detail.width > 0;
@@ -403,18 +410,20 @@ export component PreviewPane inherits Rectangle {
             && root.detail.y + root.detail.height >= min(root.detail.page-height,
                 ceil((content.height - root.top) / root.shown-h * root.detail.page-height));
     }
-    property <PdfRegion> detail-target: root.pdf-crop();
+    property <{file: int, page: int, region: PdfRegion}> detail-target: {
+        file: root.preview.file-id, page: root.preview.page, region: root.pdf-crop(),
+    };
     changed detail-target => {
         // Sample the latest viewport during continuous scrolling.
-        detail-timer.running = root.detail-target.width > 0;
+        detail-timer.running = root.detail-target.region.width > 0;
     }
     detail-timer := Timer {
-        interval: 40ms;
+        interval: root.zoomed ? 40ms : 1ms;
         running: false;
         triggered => {
             self.running = false;
-            if (root.detail-target.width > 0) {
-                root.render-pdf-detail(root.preview.file-id, root.preview.page, root.detail-target);
+            if (root.detail-target.region.width > 0) {
+                root.render-pdf-detail(root.detail-target.file, root.detail-target.page, root.detail-target.region);
             }
         }
     }
@@ -611,13 +620,23 @@ export component PreviewPane inherits Rectangle {
                 hint: root.sticky ? Strings.sticky-preview-hint : Strings.preview-none-hint;
             }
 
-            if root.preview.state == 1 : Image {
+            if root.preview.state == 1 && !root.banded : Image {
                 source: root.base-image;
                 image-fit: contain;
                 x: root.left;
                 y: root.top;
                 width: root.shown-w;
                 height: root.shown-h;
+            }
+
+            for band[i] in root.preview.page-bands : Image {
+                visible: root.preview.state == 1;
+                source: band;
+                image-fit: fill;
+                x: root.left;
+                y: root.band-edge(i);
+                width: root.shown-w;
+                height: root.band-edge(i + 1) - self.y;
             }
 
             if root.detail-visible : Image {

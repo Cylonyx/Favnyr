@@ -79,6 +79,7 @@ impl OfficePdf {
 pub(super) fn render(
     file: &Path,
     metadata: &std::fs::Metadata,
+    window_height: u32,
     cache: &pdf::Cache,
     delivery: &mut Delivery,
     progress: impl Fn(PreviewPhase),
@@ -101,7 +102,14 @@ pub(super) fn render(
     let Ok(meta) = path.metadata() else {
         return Found::Failed;
     };
-    let Some((image, _)) = pdf::render(&path, delivery.job.page, &meta, cache, progress) else {
+    let Some((image, _)) = pdf::render(
+        &path,
+        delivery.job.page,
+        &meta,
+        window_height,
+        cache,
+        progress,
+    ) else {
         return Found::Failed;
     };
     delivery.pages = Some(document.pages);
@@ -162,12 +170,24 @@ fn check_page_turns(file: PathBuf) {
         refresh: false,
     };
     let cache = pdf::Cache::default();
-    let first = read(job.clone(), 1024, &cache, None, |_| {});
+    let first = read(
+        job.clone(),
+        slint::PhysicalSize::new(1024, 768),
+        &cache,
+        None,
+        |_| {},
+    );
     assert!(matches!(first.found, Found::Pdf(_)));
     assert!(first.pages.unwrap() > 1);
     let document = first.office_pdf.unwrap();
     job.page = 1;
-    let second = read(job, 1024, &cache, Some(document.clone()), |_| {});
+    let second = read(
+        job,
+        slint::PhysicalSize::new(1024, 768),
+        &cache,
+        Some(document.clone()),
+        |_| {},
+    );
     assert!(matches!(second.found, Found::Pdf(_)));
     assert!(Arc::ptr_eq(&document, &second.office_pdf.unwrap()));
     assert_eq!(std::fs::read(file).unwrap(), original);

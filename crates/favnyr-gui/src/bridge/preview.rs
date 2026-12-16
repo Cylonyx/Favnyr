@@ -271,7 +271,7 @@ enum Found {
     #[cfg(windows)]
     Office(PathBuf),
     Image(Thumbnail),
-    Pdf(pdf::Raster),
+    Pdf(pdf::Page),
     /// The interface decodes the resolved file, not its shortcut.
     Svg(PathBuf),
     Text {
@@ -343,7 +343,7 @@ struct Shown {
     /// File and page whose content the view holds.
     content_of: Option<(PathBuf, u32)>,
     revision: u64,
-    pending_detail: Option<crate::PdfRegion>,
+    pending_detail: Option<pdf_detail::Pending>,
 }
 
 /// Preview requests and their results, shared by every view of the window.
@@ -1511,6 +1511,9 @@ fn request(window: &MainWindow, previews: &State, mut job: Job) {
         entry.pending_detail = None;
         entry.view.preloading_page = false;
         entry.view.page_image = Image::default();
+        entry.view.page_bands = Default::default();
+        entry.view.page_raster_width = 0;
+        entry.view.page_raster_height = 0;
         entry.view.detail_region = Default::default();
         entry.view.detail_image = Image::default();
     }
@@ -1532,7 +1535,6 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
             || window.window().size(),
             |floating| floating.window.window().size(),
         );
-    let max_px = render_size(size);
     let deliveries = state.deliveries.clone();
     let updates = state.updates.clone();
     let cache = state.pdf_cache.clone();
@@ -1567,7 +1569,7 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
             };
             let delivery = read(
                 job,
-                max_px,
+                size,
                 &cache,
                 #[cfg(not(windows))]
                 office_pdf,
@@ -1711,7 +1713,7 @@ fn resolve_preview_file(source: &Path) -> Result<PathBuf, Found> {
 /// Resolves links and reads content off the interface thread.
 fn read(
     job: Job,
-    max_px: u32,
+    size: slint::PhysicalSize,
     cache: &pdf::Cache,
     #[cfg(not(windows))] office_pdf: Option<Arc<office::OfficePdf>>,
     progress: impl Fn(PreviewPhase),
@@ -1793,14 +1795,21 @@ fn read(
                 FileKind::Video => delivery.duration = thumbnail::video_duration_secs(&file),
                 _ => {}
             }
-            generate_thumb(&file, kind, max_px, None)
+            generate_thumb(&file, kind, render_size(size), None)
                 .map_or_else(|| not_rendered(kind), Found::Image)
         }
         Route::Pdf => {
             if delivery.job.refresh {
                 cache.invalidate(&file);
             }
-            match pdf::render(&file, delivery.job.page, &metadata, cache, progress) {
+            match pdf::render(
+                &file,
+                delivery.job.page,
+                &metadata,
+                size.height,
+                cache,
+                progress,
+            ) {
                 Some((pixels, pages)) => {
                     delivery.pages = pages;
                     #[cfg(not(windows))]
@@ -1818,7 +1827,14 @@ fn read(
         #[cfg(windows)]
         Route::Office => Found::Office(file),
         #[cfg(not(windows))]
-        Route::Office => office::render(&file, &metadata, cache, &mut delivery, progress),
+        Route::Office => office::render(
+            &file,
+            &metadata,
+            size.height,
+            cache,
+            &mut delivery,
+            progress,
+        ),
         Route::Text => read_text(&file),
     };
     delivery
@@ -1959,8 +1975,8 @@ fn apply_deliveries(window: &MainWindow, state: &AppState) {
             continue;
         }
         let mut shown = shown_from(&delivery, lang);
-        if shown.view.document {
-            pdf_detail::preload(&mut shown);
+        if let Found::Pdf(page) = delivery.found {
+            pdf_detail::preload(&mut shown, page.sharp);
         }
         previews.insert(tab, shown);
         drop(previews);
@@ -2047,10 +2063,10 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
             view.state = 1;
             view.image = image_from_thumb(pixels);
         }
-        Found::Pdf(pixels) => {
+        Found::Pdf(page) => {
             view.state = 1;
             view.document = true;
-            view.image = Image::from_rgba8(pixels.clone());
+            view.image = Image::from_rgba8(page.initial.clone());
         }
         Found::Svg(target) => match Image::load_from_path(target) {
             Ok(image) => {
@@ -2397,7 +2413,7 @@ mod tests {
         };
         read(
             job,
-            1024,
+            slint::PhysicalSize::new(1024, 768),
             &pdf::Cache::default(),
             #[cfg(not(windows))]
             None,
@@ -2447,7 +2463,7 @@ mod tests {
         let cache = pdf::Cache::default();
         let delivery = read(
             job.clone(),
-            1024,
+            slint::PhysicalSize::new(1024, 768),
             &cache,
             #[cfg(not(windows))]
             None,
@@ -2460,7 +2476,7 @@ mod tests {
         assert!(matches!(
             read(
                 job,
-                1024,
+                slint::PhysicalSize::new(1024, 768),
                 &cache,
                 #[cfg(not(windows))]
                 None,
