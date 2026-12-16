@@ -822,7 +822,6 @@ component RailBtn inherits Rectangle {
     }
 }
 
-// Fixed navigation actions above a separately scrolling quick launch region.
 export component ActivityRail inherits Rectangle {
     // Left panel: 0 collapsed · 1 open (Places + Favorites unified).
     in property <int> left-panel;
@@ -856,20 +855,6 @@ export component ActivityRail inherits Rectangle {
             active: root.left-panel == 1;
             clicked => { root.toggle-places(); }
         }
-        // Thin separator between the panel toggle and the system actions.
-        Rectangle {
-            height: 9px;
-            Rectangle { y: 4px; height: 1px; background: Tokens.hairline; }
-        }
-        RailBtn {
-            icon: @image-url("../../assets/icons/gear.svg");
-            tooltip: Strings.settings-tooltip
-                + (root.shortcuts.open-settings != ""
-                    ? "  (" + root.shortcuts.open-settings + ")" : "");
-            clicked => { root.open-settings(); }
-        }
-        // Workspaces sits last, next to the quick launch buttons below that
-        // load them.
         RailBtn {
             icon: @image-url("../../assets/icons/workspaces.svg");
             tooltip: Strings.ws-tooltip
@@ -889,6 +874,13 @@ export component ActivityRail inherits Rectangle {
                 enabled: root.quicklaunch-enabled;
                 activate(id) => { root.load-pinned(id); }
             }
+        }
+        RailBtn {
+            icon: @image-url("../../assets/icons/gear.svg");
+            tooltip: Strings.settings-tooltip
+                + (root.shortcuts.open-settings != ""
+                    ? "  (" + root.shortcuts.open-settings + ")" : "");
+            clicked => { root.open-settings(); }
         }
     }
 }
