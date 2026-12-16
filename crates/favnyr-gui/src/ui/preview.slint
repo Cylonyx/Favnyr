@@ -105,7 +105,21 @@ component PreviewPager inherits HorizontalLayout {
     }
 }
 
+export global NativePreview {
+    callback show(int, string, int, int, int, int) -> bool;
+}
+
 export component PreviewPane inherits Rectangle {
+    property <bool> native-failed;
+    Timer {
+        interval: 40ms;
+        running: root.preview.state == 5 && content.width > 0px && content.height > 0px;
+        triggered => {
+            root.native-failed = !NativePreview.show(root.preview.native-id, root.preview.native-path,
+                round(content.absolute-position.x / 1phx), round(content.absolute-position.y / 1phx),
+                round(content.width / 1phx), round(content.height / 1phx));
+        }
+    }
     in property <PreviewView> preview;
     in property <bool> compact: false;
     in property <bool> sticky: false;
@@ -754,7 +768,7 @@ export component PreviewPane inherits Rectangle {
                 }
             }
 
-            if root.preview.state == 0 || root.preview.state == 3 : Text {
+            if root.preview.state == 0 || root.preview.state == 3 || (root.preview.state == 5 && root.native-failed) : Text {
                 x: 16px;
                 width: content.width - 32px;
                 y: (content.height - self.height) / 2;

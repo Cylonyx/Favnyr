@@ -31,9 +31,10 @@ open        = { workspace = true }
 arboard     = { workspace = true }
 toml        = { workspace = true }
 zip         = { workspace = true }
-roxmltree   = "0.21"
-calamine    = "0.40"
-unicode-width = "0.2"
+
+[target.'cfg(not(windows))'.dependencies]
+tempfile = "3"
+url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = { workspace = true }

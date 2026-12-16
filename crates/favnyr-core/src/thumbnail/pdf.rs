@@ -180,6 +180,16 @@ fn pdf_command(tool: &str, pdf: &Path, number: u32, args: &[&str]) -> Command {
     cmd
 }
 
+/// Export a private document copy with an isolated LibreOffice profile.
+#[cfg(not(windows))]
+pub fn export_office_pdf(program: &str, directory: &Path, profile: &str, filename: &str) -> bool {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(directory)
+        .arg(format!("-env:UserInstallation={profile}"))
+        .args(["--headless", "--norestore", "--convert-to", "pdf", filename]);
+    run_bounded(cmd, TOOL_TIMEOUT).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

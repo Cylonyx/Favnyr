@@ -14,11 +14,14 @@ use super::*;
 use crate::PreviewPhase;
 use crate::navigation_history::NavHistory;
 
-mod docx;
 mod floating;
+#[cfg(windows)]
+#[path = "preview/office_windows.rs"]
+mod office;
+#[cfg(not(windows))]
+mod office;
 mod pdf;
 mod pdf_detail;
-mod xlsx;
 pub(super) use floating::{
     apply_language as apply_floating_language, close as close_floating, paint as paint_floating,
 };
@@ -63,8 +66,7 @@ enum Route {
     Image,
     /// A PDF, rendered one page at a time.
     Pdf,
-    Docx,
-    Xlsx,
+    Office,
     /// Decoded by the interface, which draws it as a vector.
     Svg,
     /// Read as text, if its first bytes are text.
@@ -83,8 +85,11 @@ fn route(path: &Path, kind: FileKind) -> Route {
         FileKind::Image if extension.eq_ignore_ascii_case("svg") => Route::Svg,
         FileKind::Image | FileKind::Audio | FileKind::Video => Route::Image,
         FileKind::Document if extension.eq_ignore_ascii_case("pdf") => Route::Pdf,
-        FileKind::Document if extension.eq_ignore_ascii_case("docx") => Route::Docx,
-        FileKind::Document if extension.eq_ignore_ascii_case("xlsx") => Route::Xlsx,
+        FileKind::Document
+            if extension.eq_ignore_ascii_case("docx") || extension.eq_ignore_ascii_case("xlsx") =>
+        {
+            Route::Office
+        }
         FileKind::File if thumbnail::is_model_preview_extension(extension) => Route::Image,
         // Everything else may be text: scripts, configuration, sources,
         // logs, files without an extension. The first bytes decide.
@@ -263,6 +268,8 @@ fn find_from(text: &str, query: &str, from: usize, forward: bool) -> PreviewMatc
 
 /// What the worker found, sent back to the interface thread.
 enum Found {
+    #[cfg(windows)]
+    Office(PathBuf),
     Image(Thumbnail),
     Pdf(pdf::Raster),
     /// The interface decodes the resolved file, not its shortcut.
@@ -295,6 +302,8 @@ struct Job {
 }
 
 struct Delivery {
+    #[cfg(not(windows))]
+    office_pdf: Option<Arc<office::OfficePdf>>,
     job: Job,
     resolved: Option<PathBuf>,
     found: Found,
@@ -323,6 +332,8 @@ struct ReadStatus {
 
 /// What a preview tab shows, kept while it is the active tab of a view.
 struct Shown {
+    #[cfg(not(windows))]
+    office_pdf: Option<Arc<office::OfficePdf>>,
     /// File and page asked for, which may still be on their way.
     file: PathBuf,
     page: u32,
@@ -516,6 +527,8 @@ impl Watch {
 }
 
 pub(super) fn install(window: &MainWindow, state: &AppState) {
+    #[cfg(windows)]
+    office::install(window);
     let _ = state
         .preview
         .listing_thumbnails
@@ -1469,6 +1482,8 @@ fn request(window: &MainWindow, previews: &State, mut job: Job) {
             info: SharedString::new(),
             content_of: None,
             revision: serial,
+            #[cfg(not(windows))]
+            office_pdf: None,
             pending_detail: None,
         });
         entry.view.file_id = file_id(&job.file);
@@ -1521,6 +1536,12 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
     let deliveries = state.deliveries.clone();
     let updates = state.updates.clone();
     let cache = state.pdf_cache.clone();
+    #[cfg(not(windows))]
+    let office_pdf = state
+        .shown
+        .borrow()
+        .get(&tab)
+        .and_then(|shown| shown.office_pdf.clone());
     let weak = window.as_weak();
     let spawned = std::thread::Builder::new()
         .name("favnyr-preview".into())
@@ -1544,9 +1565,14 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
                 }
                 wake_window();
             };
-            let delivery = read(job, max_px, &cache, |phase| {
-                update(ReadUpdate::Phase(phase))
-            });
+            let delivery = read(
+                job,
+                max_px,
+                &cache,
+                #[cfg(not(windows))]
+                office_pdf,
+                |phase| update(ReadUpdate::Phase(phase)),
+            );
             #[cfg(not(windows))]
             let mut delivery = delivery;
             #[cfg(not(windows))]
@@ -1683,7 +1709,13 @@ fn resolve_preview_file(source: &Path) -> Result<PathBuf, Found> {
 }
 
 /// Resolves links and reads content off the interface thread.
-fn read(job: Job, max_px: u32, cache: &pdf::Cache, progress: impl Fn(PreviewPhase)) -> Delivery {
+fn read(
+    job: Job,
+    max_px: u32,
+    cache: &pdf::Cache,
+    #[cfg(not(windows))] office_pdf: Option<Arc<office::OfficePdf>>,
+    progress: impl Fn(PreviewPhase),
+) -> Delivery {
     let mut delivery = Delivery {
         job,
         resolved: None,
@@ -1694,6 +1726,8 @@ fn read(job: Job, max_px: u32, cache: &pdf::Cache, progress: impl Fn(PreviewPhas
         pages: None,
         #[cfg(not(windows))]
         pdf_page_key: None,
+        #[cfg(not(windows))]
+        office_pdf,
         duration: None,
     };
     let file = match resolve_preview_file(&delivery.job.file) {
@@ -1738,6 +1772,10 @@ fn read(job: Job, max_px: u32, cache: &pdf::Cache, progress: impl Fn(PreviewPhas
             |rule| ambiguous::probe(&file, rule).kind(),
         );
     let route = route(&file, kind);
+    #[cfg(not(windows))]
+    if route != Route::Office {
+        delivery.office_pdf = None;
+    }
     // Reading a file kept online only downloads it: going through a folder
     // with the preview key must not pull every file of a synced drive. A
     // type with no preview at all is said so, without inviting a download.
@@ -1777,8 +1815,10 @@ fn read(job: Job, max_px: u32, cache: &pdf::Cache, progress: impl Fn(PreviewPhas
         }
         Route::Svg if delivery.size <= MAX_SVG_BYTES => Found::Svg(file.clone()),
         Route::Svg | Route::None => Found::Unsupported,
-        Route::Docx => office_preview(&file, docx::read(&file).map(|text| (text, false))),
-        Route::Xlsx => office_preview(&file, xlsx::read(&file)),
+        #[cfg(windows)]
+        Route::Office => Found::Office(file),
+        #[cfg(not(windows))]
+        Route::Office => office::render(&file, &metadata, cache, &mut delivery, progress),
         Route::Text => read_text(&file),
     };
     delivery
@@ -1813,19 +1853,6 @@ fn not_rendered(kind: FileKind) -> Found {
         #[cfg(not(windows))]
         FileKind::Video => Found::Failed,
         _ => Found::Unsupported,
-    }
-}
-
-fn office_preview(file: &Path, result: anyhow::Result<(String, bool)>) -> Found {
-    match result {
-        Ok((text, truncated)) => {
-            let end = text.floor_char_boundary(MAX_TEXT_BYTES);
-            text_preview(&text[..end], truncated || end < text.len(), None)
-        }
-        Err(error) => {
-            debug!(%error, path = %file.display(), "preview: document not readable");
-            Found::Failed
-        }
     }
 }
 
@@ -2009,6 +2036,13 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
     };
     let mut facts = Vec::new();
     match &delivery.found {
+        #[cfg(windows)]
+        Found::Office(path) => {
+            view.state = 5;
+            view.native_path = path.to_string_lossy().into_owned().into();
+            view.native_id = delivery.job.serial as i32;
+            view.message = i18n::tr(lang, "preview_unsupported").into();
+        }
         Found::Image(pixels) => {
             view.state = 1;
             view.image = image_from_thumb(pixels);
@@ -2099,6 +2133,8 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
         view,
         info: info.join(" · ").into(),
         content_of: Some((file.clone(), delivery.job.page)),
+        #[cfg(not(windows))]
+        office_pdf: delivery.office_pdf.clone(),
         revision: delivery.job.serial,
         pending_detail: None,
     }
@@ -2359,100 +2395,29 @@ mod tests {
             serial: 1,
             refresh: false,
         };
-        read(job, 1024, &pdf::Cache::default(), |_| {}).found
+        read(
+            job,
+            1024,
+            &pdf::Cache::default(),
+            #[cfg(not(windows))]
+            None,
+            |_| {},
+        )
+        .found
     }
 
     #[test]
-    fn excel_preview_aligns_visible_cells_and_uses_saved_formula_results() {
-        use std::io::Write;
+    fn office_previews_never_use_the_text_reader() {
         let folder = crate::test_support::TestFolder::new();
-        let file = folder.0.join("stock.XLSX");
-        std::fs::write(&file, b"broken").unwrap();
-        assert!(matches!(preview_file(&file), Found::Failed));
-
-        let mut writer = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
-        let options: zip::write::FileOptions<'_, '_, ()> = Default::default();
-        for (name, xml) in [
-            (
-                "_rels/.rels",
-                r#"<Relationships>
-                <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-            </Relationships>"#,
-            ),
-            (
-                "xl/workbook.xml",
-                r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>
-                <sheet name="Stock" sheetId="1" r:id="r1"/>
-                <sheet name="Private" sheetId="2" state="hidden" r:id="r2"/>
-            </sheets></workbook>"#,
-            ),
-            (
-                "xl/_rels/workbook.xml.rels",
-                r#"<Relationships>
-                <Relationship Id="r1" Type="relationships/worksheet" Target="worksheets/sheet1.xml"/>
-                <Relationship Id="r2" Type="relationships/worksheet" Target="worksheets/sheet2.xml"/>
-            </Relationships>"#,
-            ),
-            (
-                "xl/sharedStrings.xml",
-                r#"<sst><si><t>Bolts</t></si></sst>"#,
-            ),
-            (
-                "xl/worksheets/sheet1.xml",
-                r#"<worksheet><sheetData>
-                <row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>42</v></c></row>
-                <row r="2"><c r="C2"><f>C1*2</f><v>84</v></c></row>
-                <row r="3"><c r="C3"><f>SUM(C1:C2)</f></c></row>
-            </sheetData></worksheet>"#,
-            ),
-            (
-                "xl/worksheets/sheet2.xml",
-                r#"<worksheet><sheetData>
-                <row r="1"><c r="A1"><v>777</v></c></row>
-            </sheetData></worksheet>"#,
-            ),
-        ] {
-            writer.start_file(name, options).unwrap();
-            writer.write_all(xml.as_bytes()).unwrap();
+        for name in ["stock.XLSX", "notes.DoCx"] {
+            let file = folder.0.join(name);
+            std::fs::write(&file, b"name,amount").unwrap();
+            assert_eq!(route(&file, FileKind::Document), Route::Office);
+            #[cfg(windows)]
+            assert!(matches!(preview_file(&file), Found::Office(path) if path == file));
+            #[cfg(not(windows))]
+            assert!(matches!(preview_file(&file), Found::Failed));
         }
-        writer.finish().unwrap();
-        let Found::Text {
-            text,
-            truncated: false,
-            ..
-        } = preview_file(&file)
-        else {
-            panic!("expected a workbook preview");
-        };
-        assert!(text.contains("Stock") && text.contains("Bolts"));
-        assert!(!text.contains("Private") && !text.contains("777"));
-        let column = |value: &str| text.lines().find_map(|line| line.find(value)).unwrap();
-        assert_eq!(column("42"), column("84"));
-        assert_eq!(column("42"), column("=SUM(C1:C2)"));
-    }
-
-    #[test]
-    fn word_preview_shows_paragraphs_and_rejects_broken_packages() {
-        use std::io::Write;
-        let folder = crate::test_support::TestFolder::new();
-        let file = folder.0.join("notes.DOCX");
-        std::fs::write(&file, b"broken").unwrap();
-        assert!(matches!(preview_file(&file), Found::Failed));
-
-        let mut writer = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
-        let options: zip::write::FileOptions<'_, '_, ()> = Default::default();
-        writer.start_file("word/document.xml", options).unwrap();
-        writer.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-            <w:body>
-              <w:p><w:r><w:t>A &amp; </w:t></w:r><w:r><w:t>B</w:t></w:r></w:p>
-              <w:p><w:r><w:tab/><w:t>Two</w:t><w:br/><w:t>Three</w:t></w:r></w:p>
-            </w:body>
-        </w:document>"#).unwrap();
-        writer.finish().unwrap();
-        assert!(
-            matches!(preview_file(&file), Found::Text { text, lines: 3, truncated: false, .. }
-            if text == "A & B\n    Two\nThree")
-        );
     }
 
     #[test]
@@ -2480,13 +2445,28 @@ mod tests {
             refresh: false,
         };
         let cache = pdf::Cache::default();
-        let delivery = read(job.clone(), 1024, &cache, |_| {});
+        let delivery = read(
+            job.clone(),
+            1024,
+            &cache,
+            #[cfg(not(windows))]
+            None,
+            |_| {},
+        );
         assert_eq!(delivery.job.file, link);
         assert_eq!(delivery.resolved.as_ref(), Some(&target));
         assert!(matches!(delivery.found, Found::Text { ref text, .. } if text == "File01"));
         std::fs::remove_file(&target).unwrap();
         assert!(matches!(
-            read(job, 1024, &cache, |_| {}).found,
+            read(
+                job,
+                1024,
+                &cache,
+                #[cfg(not(windows))]
+                None,
+                |_| {}
+            )
+            .found,
             Found::Missing
         ));
     }

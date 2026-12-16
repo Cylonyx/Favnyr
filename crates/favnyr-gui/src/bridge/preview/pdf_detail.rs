@@ -82,6 +82,8 @@ pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
     if state.pdf_detail.running.borrow().contains(&tab) {
         return;
     }
+    #[cfg(not(windows))]
+    let office_pdf;
     let (file, page, revision, region) = {
         let mut shown = state.shown.borrow_mut();
         let Some(shown) = shown.get_mut(&tab) else {
@@ -90,6 +92,10 @@ pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
         let Some(region) = shown.pending_detail.take() else {
             return;
         };
+        #[cfg(not(windows))]
+        {
+            office_pdf = shown.office_pdf.clone();
+        }
         (shown.file.clone(), shown.page, shown.revision, region)
     };
     let deliveries = state.pdf_detail.deliveries.clone();
@@ -97,6 +103,8 @@ pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
     let spawned = std::thread::Builder::new()
         .name("favnyr-pdf-detail".into())
         .spawn(move || {
+            #[cfg(not(windows))]
+            let file = office_pdf.as_ref().map_or(file, |pdf| pdf.path());
             let pixels = resolve_preview_file(&file)
                 .ok()
                 .and_then(|file| render(&file, page, &region))
@@ -254,6 +262,8 @@ mod tests {
                 info: SharedString::new(),
                 content_of: None,
                 revision: 1,
+                #[cfg(not(windows))]
+                office_pdf: None,
                 pending_detail: None,
             };
             preload(&mut shown);
@@ -306,6 +316,8 @@ mod tests {
                     info: SharedString::new(),
                     content_of: Some((file, 1)),
                     revision: 2,
+                    #[cfg(not(windows))]
+                    office_pdf: None,
                     pending_detail: Some(newer_region.clone()),
                 },
             );
