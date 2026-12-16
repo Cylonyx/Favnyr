@@ -14,7 +14,9 @@ use std::sync::{
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, TranslateMessage, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS,
 };
 use windows::{
     Win32::{
@@ -33,6 +35,7 @@ use windows::{
 
 struct Host {
     handler: IPreviewHandler,
+    pane: HWND,
     rect: RECT,
     _apartment: ComApartment,
 }
@@ -41,11 +44,40 @@ impl Drop for Host {
     fn drop(&mut self) {
         unsafe {
             let _ = self.handler.Unload();
+            let _ = DestroyWindow(self.pane);
         }
     }
 }
 
+fn local_rect(rect: RECT) -> RECT {
+    RECT {
+        right: rect.right - rect.left,
+        bottom: rect.bottom - rect.top,
+        ..Default::default()
+    }
+}
+
 impl Host {
+    fn place(&mut self, rect: RECT) -> Result<()> {
+        let local = local_rect(rect);
+        unsafe {
+            SetWindowPos(
+                self.pane,
+                None,
+                rect.left,
+                rect.top,
+                local.right,
+                local.bottom,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            )?;
+            if local != local_rect(self.rect) {
+                self.handler.SetRect(&local)?;
+            }
+        }
+        self.rect = rect;
+        Ok(())
+    }
+
     fn open(
         hwnd: HWND,
         path: &str,
@@ -74,8 +106,25 @@ impl Host {
             .ok()?;
             let clsid = CLSIDFromString(PCWSTR(class.as_ptr()))?;
             let handler: IPreviewHandler = CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER)?;
-            let host = Self {
+            // Word fills its parent even when SetWindow supplies a smaller rectangle.
+            let local = local_rect(rect);
+            let pane = CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!(""),
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                rect.left,
+                rect.top,
+                local.right,
+                local.bottom,
+                Some(hwnd),
+                None,
+                None,
+                None,
+            )?;
+            let mut host = Self {
                 handler,
+                pane,
                 rect,
                 _apartment: apartment,
             };
@@ -99,8 +148,11 @@ impl Host {
                     windows::Win32::Foundation::E_ABORT,
                 ));
             }
-            host.handler.SetWindow(hwnd, &rect)?;
+            host.handler.SetWindow(pane, &local)?;
             host.handler.DoPreview()?;
+            if alive.load(Ordering::Acquire) {
+                host.place(rect)?;
+            }
             Ok(host)
         }
     }
@@ -155,10 +207,9 @@ impl Worker {
                     }
                     match updates.recv_timeout(Duration::from_millis(20)) {
                         Ok(rect) if rect != host.rect => {
-                            if unsafe { host.handler.SetRect(&rect) }.is_err() {
+                            if host.place(rect).is_err() {
                                 break;
                             }
-                            host.rect = rect;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         _ => {}
