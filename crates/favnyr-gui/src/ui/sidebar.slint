@@ -828,6 +828,7 @@ export component ActivityRail inherits Rectangle {
     in property <MenuShortcuts> shortcuts;
     in property <[QuicklaunchEntry]> quicklaunch-entries;
     in property <string> quicklaunch-current;
+    in property <bool> workspaces-button-active;
     in property <bool> quicklaunch-enabled: true;
     callback load-pinned(string);
     callback toggle-places();
@@ -857,6 +858,7 @@ export component ActivityRail inherits Rectangle {
         }
         RailBtn {
             icon: @image-url("../../assets/icons/workspaces.svg");
+            active: root.workspaces-button-active;
             tooltip: Strings.ws-tooltip
                 + (root.shortcuts.open-workspaces != ""
                     ? "  (" + root.shortcuts.open-workspaces + ")" : "");

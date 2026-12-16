@@ -77,6 +77,10 @@ pub(super) fn publish_current(window: &MainWindow, state: &AppState) {
         .find(|entry| current.as_deref() == Some(entry.name.as_str()))
         .map(|entry| entry.id)
         .unwrap_or_default();
+    let button_active = current.is_some() && id.is_empty();
+    if window.get_workspaces_button_active() != button_active {
+        window.set_workspaces_button_active(button_active);
+    }
     if window.get_quicklaunch_current() != id {
         window.set_quicklaunch_current(id);
     }
@@ -273,6 +277,35 @@ mod tests {
             pinned,
             theme: None,
         }
+    }
+
+    #[test]
+    fn quicklaunch_highlight_follows_the_current_workspace_and_pin_changes() {
+        crate::test_support::run(|| {
+            let window = MainWindow::new().unwrap();
+            let state = AppState::new_at(Config::default(), PathBuf::from("root"), 0);
+            let check = |pin: &str, button: bool| {
+                assert_eq!(window.get_quicklaunch_current(), pin);
+                assert_eq!(window.get_workspaces_button_active(), button);
+            };
+            publish(&window, &state, &[meta(1, true), meta(2, false)]);
+            check("", false);
+
+            *state.current_workspace.borrow_mut() = Some("Workspace01".into());
+            publish_current(&window, &state);
+            check("workspace-1", false);
+            *state.current_workspace.borrow_mut() = Some("Workspace02".into());
+            publish_current(&window, &state);
+            check("", true);
+
+            publish(&window, &state, &[meta(1, true), meta(2, true)]);
+            check("workspace-2", false);
+            publish(&window, &state, &[]);
+            check("", true);
+            *state.current_workspace.borrow_mut() = None;
+            publish_current(&window, &state);
+            check("", false);
+        });
     }
 
     #[test]

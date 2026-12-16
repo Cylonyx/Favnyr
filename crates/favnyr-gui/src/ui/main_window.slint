@@ -1806,6 +1806,7 @@ export component MainWindow inherits Window {
     in property <[WorkspaceEntry]> workspaces;
     in property <[QuicklaunchEntry]> quicklaunch-entries;
     in property <string> quicklaunch-current;
+    in property <bool> workspaces-button-active;
     callback ws-load-pinned(string);
     /// Per keyboard slot, 1 to 9 at indices 0 to 8. `ws-slot-taken` names the
     /// workspace holding it, as a finished sentence, and is empty when the slot
@@ -2971,6 +2972,7 @@ export component MainWindow inherits Window {
                     left-panel: root.left-panel;
                     quicklaunch-entries: root.quicklaunch-entries;
                     quicklaunch-current: root.quicklaunch-current;
+                    workspaces-button-active: root.workspaces-button-active;
                     quicklaunch-enabled: !root.any-overlay-open && !root.drag-active
                         && !root.native-drag-active && !root.file-drag-active
                         && !root.view-drag-active && !root.fav-drag-active
