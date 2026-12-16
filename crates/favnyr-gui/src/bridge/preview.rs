@@ -20,8 +20,12 @@ mod floating;
 mod office;
 #[cfg(not(windows))]
 mod office;
+#[cfg(all(test, windows))]
+mod office_e2e;
 mod pdf;
 mod pdf_detail;
+#[cfg(any(windows, test))]
+mod xlsx;
 pub(super) use floating::{
     apply_language as apply_floating_language, close as close_floating, paint as paint_floating,
 };
@@ -269,7 +273,7 @@ fn find_from(text: &str, query: &str, from: usize, forward: bool) -> PreviewMatc
 /// What the worker found, sent back to the interface thread.
 enum Found {
     #[cfg(windows)]
-    Office(PathBuf),
+    Office(PathBuf, Option<String>),
     Image(Thumbnail),
     Pdf(pdf::Page),
     /// The interface decodes the resolved file, not its shortcut.
@@ -1825,7 +1829,14 @@ fn read(
         Route::Svg if delivery.size <= MAX_SVG_BYTES => Found::Svg(file.clone()),
         Route::Svg | Route::None => Found::Unsupported,
         #[cfg(windows)]
-        Route::Office => Found::Office(file),
+        Route::Office => {
+            let fallback = if extension.as_deref() == Some("xlsx") {
+                xlsx::preview(&file)
+            } else {
+                None
+            };
+            Found::Office(file, fallback)
+        }
         #[cfg(not(windows))]
         Route::Office => office::render(
             &file,
@@ -2053,7 +2064,12 @@ fn shown_from(delivery: &Delivery, lang: Lang) -> Shown {
     let mut facts = Vec::new();
     match &delivery.found {
         #[cfg(windows)]
-        Found::Office(path) => {
+        Found::Office(path, fallback) => {
+            if let Some(text) = fallback {
+                view.text = text.as_str().into();
+                view.text_font = "Consolas".into();
+                view.lines = text.lines().count() as i32;
+            }
             view.state = 5;
             view.native_path = path.to_string_lossy().into_owned().into();
             view.native_id = delivery.job.serial as i32;
@@ -2430,7 +2446,7 @@ mod tests {
             std::fs::write(&file, b"name,amount").unwrap();
             assert_eq!(route(&file, FileKind::Document), Route::Office);
             #[cfg(windows)]
-            assert!(matches!(preview_file(&file), Found::Office(path) if path == file));
+            assert!(matches!(preview_file(&file), Found::Office(path, None) if path == file));
             #[cfg(not(windows))]
             assert!(matches!(preview_file(&file), Found::Failed));
         }

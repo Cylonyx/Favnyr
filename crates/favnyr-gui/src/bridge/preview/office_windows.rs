@@ -7,7 +7,15 @@ use slint::{
         winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
     },
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, SyncSender, TrySendError},
+};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+};
 use windows::{
     Win32::{
         Foundation::{HWND, RECT},
@@ -38,7 +46,13 @@ impl Drop for Host {
 }
 
 impl Host {
-    fn open(hwnd: HWND, path: &str, rect: RECT, apartment: ComApartment) -> Result<Self> {
+    fn open(
+        hwnd: HWND,
+        path: &str,
+        rect: RECT,
+        apartment: ComApartment,
+        alive: &AtomicBool,
+    ) -> Result<Self> {
         let mut class = [0u16; 64];
         let mut len = class.len() as u32;
         let extension = if path.to_ascii_lowercase().ends_with(".docx") {
@@ -80,9 +94,85 @@ impl Host {
                     .cast::<IInitializeWithFile>()?
                     .Initialize(path, STGM_READ.0)?;
             }
+            if !alive.load(Ordering::Acquire) {
+                return Err(windows::core::Error::from(
+                    windows::Win32::Foundation::E_ABORT,
+                ));
+            }
             host.handler.SetWindow(hwnd, &rect)?;
             host.handler.DoPreview()?;
             Ok(host)
+        }
+    }
+}
+
+// Keep COM creation, resizing and Unload on one message-pumping STA.
+// The UI only publishes bounds and never waits for an Office process.
+struct Worker {
+    bounds: SyncSender<RECT>,
+    ready: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+    }
+}
+
+impl Worker {
+    fn start(hwnd: HWND, path: String, rect: RECT) -> Option<Self> {
+        let hwnd = hwnd.0 as isize;
+        let (bounds, updates) = mpsc::sync_channel::<RECT>(1);
+        let ready = Arc::new(AtomicBool::new(false));
+        let alive = Arc::new(AtomicBool::new(true));
+        let worker = Self {
+            bounds,
+            ready: ready.clone(),
+            alive: alive.clone(),
+        };
+        std::thread::Builder::new()
+            .name("favnyr-office-preview".into())
+            .spawn(move || {
+                let Some(apartment) = ComApartment::sta() else {
+                    return;
+                };
+                let mut host = match Host::open(HWND(hwnd as _), &path, rect, apartment, &alive) {
+                    Ok(host) => host,
+                    Err(error) => {
+                        tracing::debug!(%error, "Office preview unavailable");
+                        return;
+                    }
+                };
+                ready.store(true, Ordering::Release);
+                while alive.load(Ordering::Acquire) {
+                    unsafe {
+                        let mut msg = MSG::default();
+                        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    match updates.recv_timeout(Duration::from_millis(20)) {
+                        Ok(rect) if rect != host.rect => {
+                            if unsafe { host.handler.SetRect(&rect) }.is_err() {
+                                break;
+                            }
+                            host.rect = rect;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        _ => {}
+                    }
+                }
+            })
+            .ok()?;
+        Some(worker)
+    }
+
+    fn show(&self, rect: RECT) -> i32 {
+        match self.bounds.try_send(rect) {
+            Err(TrySendError::Disconnected(_)) => -1,
+            _ => i32::from(self.ready.load(Ordering::Acquire)),
         }
     }
 }
@@ -104,7 +194,7 @@ where
             };
             let weak_hosts = Rc::downgrade(&hosts);
             let Ok(mut map) = hosts.try_borrow_mut() else {
-                return true;
+                return 0;
             };
             let (host, expiry) = map.entry(id).or_insert_with(|| {
                 let timer = Timer::default();
@@ -128,21 +218,10 @@ where
                         })
                         .flatten()
                 });
-                let host = hwnd.zip(ComApartment::sta()).and_then(|(hwnd, apartment)| {
-                    Host::open(hwnd, &path, rect, apartment)
-                        .inspect_err(|error| tracing::debug!(%error, "Office preview unavailable"))
-                        .ok()
-                });
+                let host = hwnd.and_then(|hwnd| Worker::start(hwnd, path.to_string(), rect));
                 (host, timer)
             });
             expiry.restart();
-            let Some(host) = host else { return false };
-            if host.rect != rect {
-                if unsafe { host.handler.SetRect(&rect) }.is_err() {
-                    return false;
-                }
-                host.rect = rect;
-            }
-            true
+            host.as_ref().map_or(-1, |host| host.show(rect))
         });
 }

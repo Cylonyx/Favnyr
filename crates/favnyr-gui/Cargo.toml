@@ -52,7 +52,13 @@ x11rb = { version = "=0.13.2", optional = true }
 
 # Native Windows integrations (Shell, COM/OLE, WinRT). Feature-gated to the
 # APIs Favnyr actually calls; build-time bindings only, backed by system DLLs.
+[dev-dependencies]
+calamine = "0.40"
+unicode-width = "0.2"
+
 [target.'cfg(windows)'.dependencies]
+calamine = "0.40"
+unicode-width = "0.2"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     # Official WPD/MTP enumeration (Android) — system API, no third-party DLL.

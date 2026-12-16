@@ -106,16 +106,19 @@ component PreviewPager inherits HorizontalLayout {
 }
 
 export global NativePreview {
-    callback show(int, string, int, int, int, int) -> bool;
+    // 0 while opening, 1 when visible, -1 if unavailable.
+    callback show(int, string, int, int, int, int) -> int;
 }
 
 export component PreviewPane inherits Rectangle {
-    property <bool> native-failed;
+    property <int> native-status;
+    property <int> native-id: root.preview.native-id;
+    changed native-id => { root.native-status = 0; }
     Timer {
         interval: 40ms;
         running: root.preview.state == 5 && content.width > 0px && content.height > 0px;
         triggered => {
-            root.native-failed = !NativePreview.show(root.preview.native-id, root.preview.native-path,
+            root.native-status = NativePreview.show(root.preview.native-id, root.preview.native-path,
                 round(content.absolute-position.x / 1phx), round(content.absolute-position.y / 1phx),
                 round(content.width / 1phx), round(content.height / 1phx));
         }
@@ -155,7 +158,8 @@ export component PreviewPane inherits Rectangle {
     background: Theme.background;
 
     // ===== Text =====
-    property <bool> showing-text: root.preview.state == 2;
+    property <bool> showing-text: root.preview.state == 2
+        || (root.preview.state == 5 && root.native-status != 1 && root.preview.text != "");
     property <bool> wrap: PreviewChoices.wrap;
     // One character of the text's font, to place a line or a column.
     property <length> line-height: probe.preferred-height;
@@ -787,11 +791,11 @@ export component PreviewPane inherits Rectangle {
                 }
             }
 
-            if root.preview.state == 0 || root.preview.state == 3 || (root.preview.state == 5 && root.native-failed) : Text {
+            if root.preview.state == 0 || root.preview.state == 3 || (root.preview.state == 5 && root.native-status != 1 && !root.showing-text) : Text {
                 x: 16px;
                 width: content.width - 32px;
                 y: (content.height - self.height) / 2;
-                text: root.preview.state == 0 ? root.loading-status : root.preview.message;
+                text: root.preview.state == 0 || (root.preview.state == 5 && root.native-status == 0) ? root.loading-status : root.preview.message;
                 font-size: 13px;
                 color: Theme.foreground.with-alpha(0.6);
                 horizontal-alignment: center;
