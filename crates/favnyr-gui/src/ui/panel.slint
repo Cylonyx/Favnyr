@@ -866,7 +866,6 @@ export component PanelComponent inherits Rectangle {
     /// NOT scroll/zoom the view (otherwise the view "moves" under the focused popup).
     in property <bool> overlay-open;
     /// Shows / hides hidden files in the active tab.
-    callback toggle-show-hidden();
     /// Right-click in the URL bar → Paste/Copy path menu, at (x, y).
     callback open-url-menu(length, length);
     /// Closes the context menu (left-click in a panel's content).
@@ -1542,12 +1541,12 @@ export component PanelComponent inherits Rectangle {
             min-width: 0px;
             preferred-width: 0px;
             max-width: 99999px;
-            property <length> tools-width: 248px;
+            property <length> tools-width: 212px;
             property <length> actions-width: root.can-close ? 110px : 58px;
             property <bool> wrap-address: self.width < self.tools-width + 8px + 120px + self.actions-width;
             property <bool> wrap-actions: self.width < 120px + 4px + self.actions-width;
-            property <int> tool-columns: clamp(floor((self.width + 4px) / 36px), 1, 7);
-            property <length> tools-height: ceil(7 / self.tool-columns) * 32px - 4px;
+            property <int> tool-columns: clamp(floor((self.width + 4px) / 36px), 1, 6);
+            property <length> tools-height: ceil(6 / self.tool-columns) * 32px - 4px;
             property <length> address-y: self.wrap-address ? self.tools-height + 6px : 0px;
             property <length> address-x: self.wrap-address ? 0px : self.tools-width + 4px;
             height: self.address-y + 28px + (self.wrap-actions ? 34px : 0px);
@@ -1570,20 +1569,18 @@ export component PanelComponent inherits Rectangle {
                 can-back: root.view.can-go-back;
                 can-forward: root.view.can-go-forward;
                 grid: root.view.grid-mode;
-                hidden: root.view.show-hidden;
                 back => { root.cancel-address-edit(); root.click-off-tabs(); root.go-back(); }
                 forward => { root.cancel-address-edit(); root.click-off-tabs(); root.go-forward(); }
                 parent-folder => { root.cancel-address-edit(); root.click-off-tabs(); root.go-parent(); }
                 refresh => { root.cancel-address-edit(); root.click-off-tabs(); root.refresh(); }
                 display-options(x, y) => { root.cancel-address-edit(); root.click-off-tabs(); root.open-display-menu(x, y); }
-                toggle-hidden => { root.cancel-address-edit(); root.click-off-tabs(); root.toggle-show-hidden(); }
             }
             // Tab bar position: 3-option dropdown menu
             // (top / left / right). The icon reflects the current state via a
             // radio-choice semantics, at the same location in all three modes.
             NavIconButton {
-                x: mod(6, nav-bar.tool-columns) * 36px;
-                y: floor(6 / nav-bar.tool-columns) * 32px;
+                x: mod(5, nav-bar.tool-columns) * 36px;
+                y: floor(5 / nav-bar.tool-columns) * 32px;
                 icon: root.tab-mode == 1
                     ? @image-url("../../assets/icons/tabs-left.svg")
                     : (root.tab-mode == 2

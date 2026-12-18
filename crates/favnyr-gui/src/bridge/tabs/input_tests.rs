@@ -406,7 +406,7 @@ fn tab_rename_menu_saves_the_label_independently_of_navigation() {
             press(Key::DownArrow.into());
             press(Key::Return.into());
             assert!(window.get_tab_rename_open());
-            assert_eq!(window.get_tab_rename_title(), "original");
+            assert_eq!(window.get_tab_rename_title(), tab().title);
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         open_rename();
@@ -438,6 +438,21 @@ fn tab_rename_menu_saves_the_label_independently_of_navigation() {
         update_panels_ui(&window, &restored);
         assert_eq!(tab().title, "Reference material");
         assert_eq!(tab().path.as_str(), destination.to_str().unwrap());
+
+        update_panels_ui(&window, &state);
+        open_rename();
+        press(Key::Backspace.into());
+        assert_eq!(window.get_tab_rename_title(), "");
+        assert_eq!(window.get_tab_rename_automatic(), "destination");
+        press(Key::Return.into());
+        assert!(!window.get_tab_rename_open());
+        assert_eq!(tab().title, "destination");
+
+        state.capture_workspace().save(&file).unwrap();
+        let saved = WorkspaceState::load(&file).unwrap().unwrap();
+        assert!(saved.panels[0].tabs[0].custom_title.is_none());
+        crate::bridge::load_directory(&window, &state, &original, true);
+        assert_eq!(tab().title, "original");
         window.hide().unwrap();
     });
 }
@@ -1726,6 +1741,16 @@ fn view_controls_release_tab_selection_without_touching_tab_clicks() {
         assert!(
             !selected.get(),
             "display options did not release the tab selection"
+        );
+        let toggled = Rc::new(Cell::new(None));
+        let captured = toggled.clone();
+        ui.on_toggle_show_hidden(move |panel| captured.set(Some(panel)));
+        slint::platform::update_timers_and_animations();
+        click(LogicalPosition::new(x + 200.0, y + 250.0));
+        assert_eq!(
+            toggled.get(),
+            Some(0),
+            "Show hidden files in Display options"
         );
         ui.hide().unwrap();
     });

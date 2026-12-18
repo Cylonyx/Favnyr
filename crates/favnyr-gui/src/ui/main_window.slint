@@ -738,6 +738,7 @@ export component MainWindow inherits Window {
     callback tab-rename-submit(string);
     in-out property <bool> tab-rename-open;
     in-out property <string> tab-rename-title;
+    in property <string> tab-rename-automatic;
     property <bool> tab-rename-focus-armed;
     changed tab-rename-open => { root.tab-rename-focus-armed = root.tab-rename-open; }
     function close-tab-rename() {
@@ -3744,7 +3745,6 @@ export component MainWindow inherits Window {
                     keyboard-interaction-gen: root.keyboard-interaction-gen;
                     address-focus-gen: root.address-focus-gen;
                     overlay-open: root.any-overlay-open;
-                    toggle-show-hidden => { root.toggle-show-hidden(idx); }
                     open-url-menu(mx, my) => {
                         root.close-ctx-menus();
                         root.url-menu-x = mx;
@@ -4481,6 +4481,12 @@ export component MainWindow inherits Window {
             y: Flyout.pinned-y(root.display-menu-y, self.height, root.height);
             grid: root.panels[root.display-menu-panel].grid-mode;
             previews: root.panels[root.display-menu-panel].preview-mode;
+            hidden: root.panels[root.display-menu-panel].show-hidden;
+            hidden-shortcut: NavKeys.hidden;
+            toggle-hidden => {
+                root.display-menu-open = false;
+                root.toggle-show-hidden(root.display-menu-panel);
+            }
             sticky-preview: root.panels[root.display-menu-panel].sticky-preview;
             listing: root.display-menu-panel < root.tab-bars.length
                 && !root.tab-bars[root.display-menu-panel].group-page
@@ -5580,7 +5586,7 @@ export component MainWindow inherits Window {
                     }
                     tab-name-edit := EditLineEdit {
                         text <=> root.tab-rename-title;
-                        placeholder-text: Strings.create-placeholder;
+                        placeholder-text: root.tab-rename-automatic;
                         accepted(t) => { tab-rename-dialog.submit(); }
                     }
                     HorizontalLayout {

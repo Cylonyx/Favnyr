@@ -15,7 +15,7 @@ pub(super) struct Pending {
     sharp: Option<pdf::Sharp>,
 }
 
-enum Pixels {
+pub(super) enum Pixels {
     Rgba(pdf::Raster),
     #[cfg(not(windows))]
     Rgb(SharedPixelBuffer<slint::Rgb8Pixel>),
@@ -72,28 +72,32 @@ fn valid(region: &PdfRegion) -> bool {
         && region.y <= region.page_height - region.height
 }
 
-// Keep the full page only in the visible preview, never in the eight-page
-// thumbnail cache. Use the same worker and size limit as deeper zooms.
+// A cached full page and a fresh render use the same detail delivery path.
 pub(super) fn preload(shown: &mut Shown, sharp: Option<pdf::Sharp>) {
     let size = shown.view.image.size();
     let edge = size.width.max(size.height);
     if edge == 0 || edge >= 4096 {
         return;
     }
-    let scale = |n: u32| ((n * 4096 + edge / 2) / edge).max(1) as i32;
-    let width = scale(size.width);
-    let height = scale(size.height);
     shown.pending_detail = Some(Pending {
         sharp,
-        region: PdfRegion {
-            page_width: width,
-            page_height: height,
-            width,
-            height,
-            ..Default::default()
-        },
+        region: full_region(size.width, size.height),
     });
     shown.view.preloading_page = true;
+}
+
+pub(super) fn full_region(width: u32, height: u32) -> PdfRegion {
+    let edge = width.max(height);
+    let scale = |n: u32| ((n * 4096 + edge / 2) / edge).max(1) as i32;
+    let width = scale(width);
+    let height = scale(height);
+    PdfRegion {
+        page_width: width,
+        page_height: height,
+        width,
+        height,
+        ..Default::default()
+    }
 }
 
 pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
@@ -126,8 +130,6 @@ pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
             let file = office_pdf.as_ref().map_or(file, |pdf| pdf.path());
             let pixels = sharp
                 .and_then(|task| task.join().ok().flatten())
-                .filter(|bands| !bands.is_empty())
-                .map(Pixels::Bands)
                 .or_else(|| {
                     let file = resolve_preview_file(&file).ok()?;
                     render(&file, page, &region)
@@ -160,7 +162,7 @@ pub(super) fn start(window: &MainWindow, state: &State, tab: TabId) {
     }
 }
 
-fn render(file: &Path, page: u32, region: &PdfRegion) -> Option<Pixels> {
+pub(super) fn render(file: &Path, page: u32, region: &PdfRegion) -> Option<Pixels> {
     let region = RenderRegion {
         page_width: region.page_width as u32,
         page_height: region.page_height as u32,
@@ -272,6 +274,9 @@ fn apply_detail(state: &State, detail: &Detail) -> bool {
             }
             Some(bitmap) => shown.view.page_image = bitmap.image().unwrap_or_default(),
             None => {}
+        }
+        if detail.pixels.is_some() {
+            state.pdf_cache.visible_ready(detail.revision);
         }
         // Publish even on failure so the viewport renderer can take over.
         return true;

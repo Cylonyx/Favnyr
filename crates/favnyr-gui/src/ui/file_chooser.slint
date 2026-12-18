@@ -455,19 +455,18 @@ export component FileChooserWindow inherits Window {
                 spacing: 10px;
                 horizontal-stretch: 1;
                 Rectangle {
-                    property <bool> wrap: self.width < 420px;
+                    property <bool> wrap: self.width < 384px;
                     height: self.wrap ? 72px : 36px;
                     ViewNavigation {
-                        x: 0px; y: 4px; width: 212px;
+                        x: 0px; y: 4px; width: 176px;
                         navigation-enabled: !root.busy;
                         listing-enabled: !root.busy;
                         can-back: root.can-back; can-forward: root.can-forward; can-parent: root.can-parent;
-                        grid: root.grid-mode; hidden: root.hidden; shortcut-hints: false;
+                        grid: root.grid-mode; shortcut-hints: false;
                         back => { root.back(); }
                         forward => { root.forward(); }
                         parent-folder => { root.parent-folder(); }
                         refresh => { root.reload(); }
-                        toggle-hidden => { root.hidden = !root.hidden; root.reload(); }
                         display-options(x, y) => {
                             let open = !root.display-open;
                             root.close-menus();
@@ -476,7 +475,7 @@ export component FileChooserWindow inherits Window {
                         }
                     }
                     address := PathBar {
-                        x: parent.wrap ? 0px : 222px; y: parent.wrap ? 36px : 4px;
+                        x: parent.wrap ? 0px : 186px; y: parent.wrap ? 36px : 4px;
                         width: parent.width - self.x; height: 28px;
                         current-path: root.folder;
                         crumbs: root.crumbs;
@@ -748,6 +747,8 @@ export component FileChooserWindow inherits Window {
         x: Flyout.pinned-x(root.display-x, self.width, root.width);
         y: Flyout.pinned-y(root.display-y, self.height, root.height);
         grid: root.grid-mode; previews: root.previews;
+        hidden: root.hidden;
+        toggle-hidden => { root.display-open = false; root.hidden = !root.hidden; root.reload(); }
         arrangement(grid) => { root.display-open = false; root.grid-mode = grid; root.focus-list(); }
         preview(previews) => { root.display-open = false; root.previews = previews; root.focus-list(); }
     }

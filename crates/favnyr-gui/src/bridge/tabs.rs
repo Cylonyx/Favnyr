@@ -186,13 +186,17 @@ impl Tab {
     }
 
     pub(super) fn title(&self) -> String {
-        self.custom_title.clone().unwrap_or_else(|| {
-            super::tab_title(self.preview_file.as_deref().unwrap_or(&self.current_path))
-        })
+        self.custom_title
+            .clone()
+            .unwrap_or_else(|| self.automatic_title())
+    }
+
+    fn automatic_title(&self) -> String {
+        super::tab_title(self.preview_file.as_deref().unwrap_or(&self.current_path))
     }
 
     pub(super) fn valid_title(title: &str) -> bool {
-        !title.trim().is_empty() && !title.chars().any(char::is_control)
+        !title.chars().any(char::is_control)
     }
 
     /// A tab previewing `file`, whose folder is the one holding it. It takes

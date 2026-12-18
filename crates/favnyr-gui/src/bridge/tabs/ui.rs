@@ -124,17 +124,18 @@ fn install_rename(window: &MainWindow, state: &AppState, groups: Rc<super::group
         let Some(id) = groups.context_tab() else {
             return;
         };
-        let Some(title) = st
+        let Some((title, automatic)) = st
             .panels
             .borrow()
             .iter()
             .flat_map(|p| &p.tabs.tabs)
             .find(|t| t.id == id)
-            .map(Tab::title)
+            .map(|tab| (tab.title(), tab.automatic_title()))
         else {
             return;
         };
         draft_target.set(Some(id));
+        window.set_tab_rename_automatic(automatic.into());
         window.set_tab_rename_title(title.into());
         window.set_tab_rename_open(true);
     });
@@ -157,7 +158,8 @@ fn install_rename(window: &MainWindow, state: &AppState, groups: Rc<super::group
             }) else {
                 return;
             };
-            tab.custom_title = Some(title.trim().to_owned());
+            let title = title.trim();
+            tab.custom_title = (!title.is_empty()).then(|| title.to_owned());
             panel
         };
         super::projection::publish(&window, &st, panel);

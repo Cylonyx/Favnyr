@@ -69,7 +69,12 @@ arboard            = { version = "3", default-features = false, features = ["way
 # directly to publish/read the XDG/KDE MIME formats (no X11 support).
 wl-clipboard-rs    = "0.9"
 
+# Avoid retaining per-crate compiler caches across builds and tests.
+[profile.dev]
+incremental = false
+
 [profile.release]
+incremental  = false
 opt-level     = 3
 lto           = "thin"
 codegen-units = 1

@@ -57,15 +57,24 @@ fn load(file: &Path, index: u32) -> Option<Pdf> {
     Some(pdf)
 }
 
-pub(super) fn open(file: &Path, index: u32, edge: u32) -> Option<(Page, Option<u32>)> {
+pub(super) fn open(
+    file: &Path,
+    index: u32,
+    edge: u32,
+    sharpen: bool,
+) -> Option<(Page, Option<u32>)> {
     std::panic::catch_unwind(|| {
         let pdf = Arc::new(load(file, index)?);
         let page = &pdf.pages()[index as usize];
         let (w, h) = page.render_dimensions();
         let scaled = |n: f32| ((n / w.max(h) * edge as f32).ceil() as u32).max(1);
         let size = (scaled(w), scaled(h));
-        let source = pdf.clone();
-        let sharp = spawn(move || full_page(&source, index, size));
+        let sharp = if sharpen {
+            let source = pdf.clone();
+            spawn(move || full_page(&source, index, size))
+        } else {
+            None
+        };
         let initial = draw(page, whole(size), 0)?;
         Some((Page { initial, sharp }, Some(pdf.pages().len() as u32)))
     })
@@ -88,6 +97,8 @@ fn spawn(render: impl FnOnce() -> Option<Vec<Raster>> + Send + 'static) -> Optio
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(render))
                 .ok()
                 .flatten()
+                .filter(|bands| !bands.is_empty())
+                .map(super::pdf_detail::Pixels::Bands)
         })
         .ok()
 }

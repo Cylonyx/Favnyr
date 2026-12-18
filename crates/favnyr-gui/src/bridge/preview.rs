@@ -316,7 +316,6 @@ struct Delivery {
     dimensions: Option<(u32, u32)>,
     /// Pages of a document, when known.
     pages: Option<u32>,
-    #[cfg(not(windows))]
     pdf_page_key: Option<pdf::PageKey>,
     /// Length of a video, in seconds.
     duration: Option<f64>,
@@ -1476,6 +1475,7 @@ fn request(window: &MainWindow, previews: &State, mut job: Job) {
     let serial = previews.serial.get().wrapping_add(1);
     previews.serial.set(serial);
     job.serial = serial;
+    previews.pdf_cache.begin(serial);
     previews.requests.borrow_mut().insert(job.tab, serial);
     {
         let mut shown = previews.shown.borrow_mut();
@@ -1571,7 +1571,7 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
                 }
                 wake_window();
             };
-            let delivery = read(
+            let mut delivery = read(
                 job,
                 size,
                 &cache,
@@ -1579,9 +1579,6 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
                 office_pdf,
                 |phase| update(ReadUpdate::Phase(phase)),
             );
-            #[cfg(not(windows))]
-            let mut delivery = delivery;
-            #[cfg(not(windows))]
             let page_key = delivery.pdf_page_key.take();
             #[cfg(not(windows))]
             let count_file = (matches!(delivery.found, Found::Pdf(_)) && delivery.pages.is_none())
@@ -1600,10 +1597,13 @@ fn spawn(window: &MainWindow, state: &State, job: Job) {
             if let Some(file) = count_file
                 && let Some(pages) = thumbnail::pdf_page_count(&file)
             {
-                if let Some(key) = page_key {
-                    cache.set_count(&key, pages);
+                if let Some(key) = &page_key {
+                    cache.set_count(key, pages);
                 }
                 update(ReadUpdate::PageCount(pages));
+            }
+            if let Some(key) = page_key {
+                cache.preload_next(revision, key, size.height);
             }
         });
     match spawned {
@@ -1730,7 +1730,6 @@ fn read(
         modified: None,
         dimensions: None,
         pages: None,
-        #[cfg(not(windows))]
         pdf_page_key: None,
         #[cfg(not(windows))]
         office_pdf,
@@ -1816,11 +1815,7 @@ fn read(
             ) {
                 Some((pixels, pages)) => {
                     delivery.pages = pages;
-                    #[cfg(not(windows))]
-                    if pages.is_none() {
-                        delivery.pdf_page_key =
-                            pdf::PageKey::new(&file, &metadata, delivery.job.page);
-                    }
+                    delivery.pdf_page_key = pdf::PageKey::new(&file, &metadata, delivery.job.page);
                     Found::Pdf(pixels)
                 }
                 None => not_rendered(kind),

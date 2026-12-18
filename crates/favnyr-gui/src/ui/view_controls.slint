@@ -6,22 +6,20 @@ import { NavKeys } from "globals.slint";
 import { Theme, Tokens } from "theme.slint";
 
 export component ViewNavigation inherits Rectangle {
-    in property <int> columns: 6;
+    in property <int> columns: 5;
     in property <bool> navigation-enabled: true;
     in property <bool> listing-enabled: true;
     in property <bool> can-back;
     in property <bool> can-forward;
     in property <bool> can-parent: true;
     in property <bool> grid;
-    in property <bool> hidden;
     in property <bool> shortcut-hints: true;
     callback back();
     callback forward();
     callback parent-folder();
     callback refresh();
     callback display-options(length, length);
-    callback toggle-hidden();
-    height: ceil(6 / max(1, root.columns)) * 32px - 4px;
+    height: ceil(5 / max(1, root.columns)) * 32px - 4px;
     NavIconButton {
         x: 0px; y: 0px;
         enabled: root.navigation-enabled && root.can-back;
@@ -58,26 +56,20 @@ export component ViewNavigation inherits Rectangle {
         dismiss-bump: false;
         clicked-at(x, y) => { root.display-options(x, y); }
     }
-    NavIconButton {
-        x: mod(5, root.columns) * 36px; y: floor(5 / root.columns) * 32px;
-        enabled: root.listing-enabled;
-        icon: root.hidden ? @image-url("../../assets/icons/eye.svg") : @image-url("../../assets/icons/eye-off.svg");
-        tooltip-text: root.shortcut-hints
-            ? NavKeys.hint(Strings.show-hidden-tooltip, NavKeys.hidden)
-            : Strings.show-hidden-tooltip;
-        clicked => { root.toggle-hidden(); }
-    }
 }
 
 export component ViewDisplayMenu inherits Rectangle {
     in property <bool> grid;
     in property <bool> previews;
+    in property <bool> hidden;
+    in property <string> hidden-shortcut;
+    callback toggle-hidden();
     in property <bool> sticky-preview;
     in property <bool> listing;
     callback arrangement(bool);
     callback preview(bool);
     callback toggle-sticky-preview();
-    width: 224px; height: root.listing ? 202px : 164px;
+    width: 288px; height: root.listing ? 238px : 202px;
     background: Theme.background;
     border-radius: Tokens.radius-overlay;
     border-width: 1px; border-color: Theme.border;
@@ -108,7 +100,13 @@ export component ViewDisplayMenu inherits Rectangle {
             label: Strings.settings-view-mode-previews; selected: root.previews;
             clicked => { root.preview(true); }
         }
-        if root.listing : Rectangle { height: 1px; background: Tokens.hairline; }
+        Rectangle { height: 1px; background: Tokens.hairline; }
+        TabBarMenuItem {
+            icon: @image-url("../../assets/icons/eye-off.svg");
+            label: NavKeys.hint(Strings.show-hidden-tooltip, root.hidden-shortcut);
+            selected: root.hidden;
+            clicked => { root.toggle-hidden(); }
+        }
         if root.listing : TabBarMenuItem {
             icon: @image-url("../../assets/icons/eye.svg");
             label: Strings.sticky-preview; selected: root.sticky-preview;
